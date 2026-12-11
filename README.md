@@ -4,7 +4,7 @@ NEMのノードを使う方向けの改良版です。パソコンを再起動�
 
 委任ハーベスト（ブロックの作成への参加をノードに任せる機能）も、登録済みで条件を満たしていれば、再起動後に自動で再開できます。どちらの機能も設定で有効にできます。
 
-公式 NIS1 `v0.6.102`（`8de7b16`）を基にしたフォークです。Linux、Java 11、組み込み H2 で検証しました。 [公式リリース](https://github.com/NemProject/nem/releases/tag/v0.6.102)
+公式 NIS1 `v0.6.102`（`8de7b16`）を基にしたフォークです。Linux、Liberica Java 11.0.33、組み込み H2 で検証しました。 [公式リリース](https://github.com/NemProject/nem/releases/tag/v0.6.102)
 
 - [設定と再起動の手順](docs/checkpoint-operations.md)
 - [実測結果とテストの実行方法](docs/checkpoint-verification.md)
@@ -27,13 +27,15 @@ The main folders are:
 
 ## Building the package
 
-The package uses [Apache Maven](https://maven.apache.org/) and  minimum required Java SDK version to build is **Java 11**.
+The package targets Java 11. Use Apache Maven and **BellSoft Liberica JDK 11.0.33+11** to reproduce the build described in the verification guide. [Liberica JDK installation guide](https://docs.bell-sw.com/liberica-jdk/11.0.33b11/general/install-guide/)
 
-Please make sure that the Java version is 11+ by running the following command:
+Set `JAVA_HOME` to the installed JDK and check which Java Maven uses.
 
 ```bash
-java -version
-# should print sth similar to: openjdk version "11.0.2" 2019-01-15
+export JAVA_HOME=/path/to/liberica-jdk-11.0.33
+export PATH="$JAVA_HOME/bin:$PATH"
+mvn -version
+# Java version: 11.0.33, vendor: BellSoft
 ```
 
 Build the package as usual:
