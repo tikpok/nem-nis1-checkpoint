@@ -2,7 +2,7 @@
 
 ## 検証方法
 
-公式 NIS `v0.6.102`（`8de7b16`）を基準とした。公開用の再現環境は Linux、BellSoft 公式配布の Liberica JDK `11.0.33+11`、Maven `3.9.9`。本番の Docker では、同じバージョンの Liberica JRE の `blocked.certs` に eMudhra の証明書ブロック設定を追加して運用した。 [JDKの入手と設定](../README.md#building-the-package)
+公式 NIS `v0.6.102`（`8de7b16`）を基準とした。公開用の再現環境は Linux、BellSoft 公式配布の Liberica JDK `11.0.33.1+5`、Maven `3.9.9`。 [JDKの入手と設定](../README.md#building-the-package) · [BellSoftのセキュリティ告知](https://docs.bell-sw.com/security/advisories/BELL-SA-2026-12/)
 
 以下はクリーンビルドと変更箇所に対応する68件を実行するコマンド。プロセス試験はループバック上の一時ポート、一時 H2 DB、testnet のテスト用アカウントを使う。
 
@@ -13,7 +13,9 @@ tests+=,UnlockedAccountsTest,NisConfigurationTest
 mvn -B -ntp -Dtest="$tests" -Dsurefire.failIfNoSpecifiedTests=false clean package
 ```
 
-この環境でクリーンビルドが成功し、68件すべてが通過した。本番と同じ証明書ブロック設定を入れた一時 Liberica JRE `11.0.33+11` でも、Maven のテスト用 JVM を `-Djvm` で切り替えて同じ68件を実行し、すべて通過した。
+この環境でクリーンビルドが成功し、68件すべてが通過した。eMudhra の証明書ブロック設定を入れた一時 Liberica JRE `11.0.33.1+5` でも、Maven のテスト用 JVM を `-Djvm` で切り替えて同じ68件が通過した。
+
+隔離した testnet で Liberica JRE `11.0.33+11` から `11.0.33.1+5` への移行を検証した。設定と NIS のビルドを揃え、旧版の照合値とチェックサムを検証してから、新版用のチェックポイントを別世代として作成した。高さ2,001からブロック実行0件で起動し、累積スコアが一致し、委任ハーベスト5件が復帰した。
 
 高さ381と2,001の `CheckpointRestartITCase` とパッケージを使い、`/shutdown`、`SIGTERM`、`SIGINT` による停止と再起動を検証した。以前の全単体テスト実行では、6,221件中、既存の `NisPeerNetworkHostTest.defaultHostCanBeBooted` 1件が外部ピア接続のタイムアウトでエラーになった。同じテストの単独再実行は成功した。
 
