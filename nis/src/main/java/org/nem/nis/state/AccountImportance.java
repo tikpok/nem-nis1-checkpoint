@@ -1,11 +1,13 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.text.DecimalFormat;
 import java.util.Iterator;
 import java.util.logging.Logger;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.core.serialization.*;
 import org.nem.core.utils.FormatUtils;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * Encapsulates management of an account's importance.
@@ -172,5 +174,23 @@ public class AccountImportance implements ReadOnlyAccountImportance {
 	public String toString() {
 		final DecimalFormat formatter = FormatUtils.getDecimalFormat(6);
 		return String.format("(%s : %s)", this.getHeight(), formatter.format(this.importance));
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeOptionalHeight(out, this.importanceHeight);
+		out.writeLong(Double.doubleToRawLongBits(this.importance));
+		out.writeLong(Double.doubleToRawLongBits(this.lastPageRank));
+		this.historicalOutlinks.writeCheckpoint(out);
+	}
+
+	static AccountImportance readCheckpoint(final DataInput in) throws IOException {
+		final BlockHeight height = CheckpointData.readOptionalHeight(in);
+		final double importance = Double.longBitsToDouble(in.readLong());
+		final double pageRank = Double.longBitsToDouble(in.readLong());
+		final AccountImportance result = new AccountImportance(HistoricalOutlinks.readCheckpoint(in));
+		result.importanceHeight = height;
+		result.importance = importance;
+		result.lastPageRank = pageRank;
+		return result;
 	}
 }

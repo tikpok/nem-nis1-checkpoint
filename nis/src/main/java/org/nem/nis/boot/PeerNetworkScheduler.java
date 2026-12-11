@@ -53,7 +53,8 @@ public class PeerNetworkScheduler implements AutoCloseable {
 	private final HarvestingTask harvestingTask;
 	private final List<NemAsyncTimerVisitor> timerVisitors = new ArrayList<>();
 	private final List<AsyncTimer> timers = new ArrayList<>();
-	private final Executor executor = Executors.newCachedThreadPool();
+	private final ExecutorService executor = Executors.newCachedThreadPool();
+	private boolean stopped;
 
 	/**
 	 * Creates a new scheduler.
@@ -83,8 +84,11 @@ public class PeerNetworkScheduler implements AutoCloseable {
 	 * @param useNetworkTime true if network time should be used.
 	 * @param enableAutoIpDetection true if auto IP detection should be enabled.
 	 */
-	public void addTasks(final PeerNetwork network, final PeerNetworkBroadcastBuffer networkBroadcastBuffer, final boolean useNetworkTime,
+	public synchronized void addTasks(final PeerNetwork network, final PeerNetworkBroadcastBuffer networkBroadcastBuffer, final boolean useNetworkTime,
 			final boolean enableAutoIpDetection) {
+		if (this.stopped) {
+			return;
+		}
 		this.addForagingTask(network);
 
 		final NetworkTaskInitializer initializer = new NetworkTaskInitializer(this, network, networkBroadcastBuffer);
@@ -214,8 +218,10 @@ public class PeerNetworkScheduler implements AutoCloseable {
 	}
 
 	@Override
-	public void close() {
+	public synchronized void close() {
+		this.stopped = true;
 		this.timers.forEach(AsyncTimer::close);
+		this.executor.shutdown();
 	}
 
 	private Supplier<CompletableFuture<?>> runnableToFutureSupplier(final Runnable runnable) {

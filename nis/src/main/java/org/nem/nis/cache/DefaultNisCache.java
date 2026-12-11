@@ -1,5 +1,7 @@
 package org.nem.nis.cache;
 
+import java.io.*;
+
 /**
  * The central point for accessing NIS-mutable data.
  */
@@ -77,7 +79,14 @@ public class DefaultNisCache implements ReadOnlyNisCache {
 				this.transactionHashCache.deepCopy(), this.namespaceCache.deepCopy(), this.expiredMosaicCache.deepCopy());
 	}
 
-	private static class DefaultNisCacheCopy implements NisCache {
+
+	public DefaultNisCacheCopy copyForCheckpoint() {
+		final DefaultNisCacheCopy copy = new DefaultNisCacheCopy(this);
+		copy.accountStateCache.trackCheckpointOrder();
+		return copy;
+	}
+
+	public static final class DefaultNisCacheCopy implements NisCache {
 		private final DefaultNisCache cache;
 		private final SynchronizedAccountCache accountCache;
 		private final SynchronizedAccountStateCache accountStateCache;
@@ -94,6 +103,24 @@ public class DefaultNisCache implements ReadOnlyNisCache {
 			this.transactionHashCache = cache.transactionHashCache.copy();
 			this.namespaceCache = cache.namespaceCache.copy();
 			this.expiredMosaicCache = cache.expiredMosaicCache.copy();
+		}
+
+		public void writeCheckpoint(final DataOutput data) throws IOException {
+			this.accountCache.writeCheckpoint(data);
+			this.accountStateCache.writeCheckpoint(data);
+			this.poxFacade.writeCheckpoint(data);
+			this.transactionHashCache.writeCheckpoint(data);
+			this.namespaceCache.writeCheckpoint(data);
+			this.expiredMosaicCache.writeCheckpoint(data);
+		}
+
+		public void readCheckpoint(final DataInput data) throws IOException {
+			this.accountCache.readCheckpoint(data);
+			this.accountStateCache.readCheckpoint(data);
+			this.poxFacade.readCheckpoint(data);
+			this.transactionHashCache.readCheckpoint(data);
+			this.namespaceCache.readCheckpoint(data);
+			this.expiredMosaicCache.readCheckpoint(data);
 		}
 
 		@Override

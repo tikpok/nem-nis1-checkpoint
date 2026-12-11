@@ -7,7 +7,9 @@ import org.nem.core.crypto.*;
 import org.nem.core.model.Account;
 import org.nem.core.model.primitive.*;
 import org.nem.core.time.TimeInstant;
+import org.nem.nis.cache.MosaicIdCache;
 import org.nem.nis.dao.BlockDao;
+import org.nem.nis.dao.BlockDaoImpl;
 import org.nem.nis.dbmodel.DbBlock;
 
 /**
@@ -91,6 +93,22 @@ public class MockBlockDao implements BlockDao {
 
 	public DbBlock getLastBlock() {
 		return this.blocks.get(this.blocks.size() - 1);
+	}
+
+	@Override
+	public DbBlock findTip() {
+		return this.blocks.stream().max(Comparator.comparingLong(DbBlock::getHeight)).orElse(null);
+	}
+
+	@Override
+	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache destination) {
+		this.blocks.stream().filter(block -> 1 < block.getHeight() && block.getHeight() <= height.getRaw())
+				.sorted(Comparator.comparingLong(DbBlock::getHeight)).forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, destination));
+	}
+
+	@Override
+	public Map<String, PublicKey> loadCheckpointPublicKeys() {
+		return Collections.emptyMap();
 	}
 
 	@Override

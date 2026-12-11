@@ -1,5 +1,6 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.Collection;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.nis.state.AccountState;
@@ -58,4 +59,16 @@ public class SynchronizedPoxFacade implements PoxFacade, CopyableCache<Synchroni
 	}
 
 	// endregion
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		synchronized (this.lock) {
+			this.poxFacade.writeCheckpoint(out);
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		synchronized (this.lock) {
+			this.poxFacade.readCheckpoint(in);
+		}
+	}
 }

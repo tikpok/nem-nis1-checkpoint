@@ -1,7 +1,9 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.*;
 import org.nem.core.model.Address;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * A collection of multisig information associated with an account.
@@ -110,5 +112,33 @@ public class MultisigLinks implements ReadOnlyMultisigLinks {
 		this.cosignatoryOf.forEach(multisigLinks::addCosignatoryOf);
 		multisigLinks.minCosignatories = this.minCosignatories;
 		return multisigLinks;
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		out.writeInt(this.minCosignatories);
+		writeAddresses(out, this.cosignatories);
+		writeAddresses(out, this.cosignatoryOf);
+	}
+
+	static MultisigLinks readCheckpoint(final DataInput in) throws IOException {
+		final MultisigLinks links = new MultisigLinks();
+		links.minCosignatories = in.readInt();
+		readAddresses(in, links.cosignatories);
+		readAddresses(in, links.cosignatoryOf);
+		return links;
+	}
+
+	private static void writeAddresses(final DataOutput out, final Set<Address> addresses) throws IOException {
+		CheckpointData.writeCount(out, addresses.size());
+		for (final Address address : addresses) {
+			CheckpointData.writeAddress(out, address);
+		}
+	}
+
+	private static void readAddresses(final DataInput in, final Set<Address> addresses) throws IOException {
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			CheckpointData.require(addresses.add(CheckpointData.readAddress(in)), "duplicate multisig link");
+		}
 	}
 }

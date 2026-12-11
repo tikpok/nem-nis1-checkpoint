@@ -1,7 +1,7 @@
 package org.nem.nis;
 
 import java.util.EnumSet;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 import javax.annotation.PostConstruct;
@@ -12,6 +12,7 @@ import org.nem.core.time.TimeProvider;
 import org.nem.deploy.CommonStarter;
 import org.nem.nis.boot.NetworkHostBootstrapper;
 import org.nem.nis.cache.*;
+import org.nem.nis.checkpoint.CheckpointManager;
 import org.nem.nis.dao.BlockDao;
 import org.nem.nis.dbmodel.DbBlock;
 import org.nem.nis.mappers.NisModelToDbModelMapper;
@@ -36,6 +37,8 @@ public class NisMain {
 	private final NisConfiguration nisConfiguration;
 	private final NisModelToDbModelMapper mapper;
 	private final BlockAnalyzer blockAnalyzer;
+	private final CheckpointManager checkpoint;
+	private volatile CompletableFuture<?> startup;
 	private final Consumer<Integer> exitHandler;
 	private final boolean[] exitHandlerCalled = new boolean[]{
 			false
@@ -45,12 +48,19 @@ public class NisMain {
 	public NisMain(final BlockDao blockDao, final ReadOnlyNisCache nisCache, final NetworkHostBootstrapper networkHost,
 			final NisModelToDbModelMapper mapper, final NisConfiguration nisConfiguration, final BlockAnalyzer blockAnalyzer,
 			final Consumer<Integer> exitHandler) {
+		this(blockDao, nisCache, networkHost, mapper, nisConfiguration, blockAnalyzer, exitHandler, null);
+	}
+
+	public NisMain(final BlockDao blockDao, final ReadOnlyNisCache nisCache, final NetworkHostBootstrapper networkHost,
+			final NisModelToDbModelMapper mapper, final NisConfiguration nisConfiguration, final BlockAnalyzer blockAnalyzer,
+			final Consumer<Integer> exitHandler, final CheckpointManager checkpoint) {
 		this.blockDao = blockDao;
 		this.nisCache = nisCache;
 		this.networkHost = networkHost;
 		this.mapper = mapper;
 		this.nisConfiguration = nisConfiguration;
 		this.blockAnalyzer = blockAnalyzer;
+		this.checkpoint = checkpoint;
 		this.exitHandler = i -> {
 			if (this.exitHandlerCalled[0]) {
 				return;
@@ -62,13 +72,36 @@ public class NisMain {
 	}
 
 	private void analyzeBlocks() {
+		final EnumSet<ObserverOption> options = this.buildOptions(this.nisConfiguration);
+		if (null != this.checkpoint && (this.checkpoint.load(options, this.nemesisBlockHash) || this.isStopping())) {
+			return;
+		}
 		final NisCache nisCache = this.nisCache.copy();
-		if (!this.blockAnalyzer.analyze(nisCache, this.buildOptions(this.nisConfiguration))) {
+		if (!this.blockAnalyzer.analyze(nisCache, options)) {
 			this.exitHandler.accept(-1);
 			throw new IllegalStateException("blockAnalyzer.analyze failed");
 		}
 
 		nisCache.commit();
+	}
+
+	private boolean isStopping() {
+		return null != this.checkpoint && this.checkpoint.isStopping();
+	}
+
+	public void prepareCheckpointShutdown() {
+		final CompletableFuture<?> future = this.startup;
+		if (null == future) {
+			return;
+		}
+		try {
+			future.get(30, TimeUnit.SECONDS);
+			this.checkpoint.prepareShutdown();
+		} catch (final InterruptedException e) {
+			Thread.currentThread().interrupt();
+		} catch (final ExecutionException | TimeoutException e) {
+			LOGGER.warning("checkpoint save skipped while starting up: " + e);
+		}
 	}
 
 	@PostConstruct
@@ -85,6 +118,9 @@ public class NisMain {
 
 		// analyze the blocks
 		final CompletableFuture<?> future = CompletableFuture.runAsync(this::analyzeBlocks).thenCompose(v1 -> {
+			if (this.isStopping()) {
+				return CompletableFuture.completedFuture(null);
+			}
 			final boolean shouldAutoBoot = this.nisConfiguration.shouldAutoBoot();
 			PrivateKey autoBootKey = this.nisConfiguration.getAutoBootKey();
 			String autoBootName = this.nisConfiguration.getAutoBootName();
@@ -107,10 +143,13 @@ public class NisMain {
 			return this.networkHost.boot(new Node(autoBootNodeIdentity, this.nisConfiguration.getEndpoint()))
 					.thenAccept(v2 -> LOGGER.warning("auto-booted!"));
 		}).exceptionally(e -> {
-			LOGGER.severe("something really bad happened: " + e);
-			this.exitHandler.accept(-2);
+			if (!this.isStopping()) {
+				LOGGER.severe("something really bad happened: " + e);
+				this.exitHandler.accept(-2);
+			}
 			return null;
 		});
+		this.startup = future;
 
 		if (!this.nisConfiguration.delayBlockLoading()) {
 			future.join();

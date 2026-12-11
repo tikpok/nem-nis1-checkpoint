@@ -24,7 +24,8 @@ public class NisConfigurationTest {
 			"nis.useBinaryTransport", "nis.useNetworkTime", "nis.ignoreFees", "nis.ipDetectionMode", "nis.unlockedLimit",
 			"nis.maxTransactions", "nis.maxTransactionsPerBlock", "nis.blockGenerationTargetTime", "nis.blockChainRewriteLimit",
 			"nis.transactionHashRetentionTime", "nis.additionalLocalIps", "nis.optionalFeatures", "nis.blockChainFeatures",
-			"nis.allowedHarvesterAddresses", "nis.delayBlockLoading", "nis.treasuryReissuanceForkHeight",
+			"nis.allowedHarvesterAddresses", "nis.delayBlockLoading", "nis.checkpoint.enabled", "nis.checkpoint.directory",
+			"nis.checkpoint.keepCount", "nis.harvesterStore.keyFile", "nis.treasuryReissuanceForkHeight",
 			"nis.treasuryReissuanceForkTransactionHashes", "nis.treasuryReissuanceForkFallbackTransactionHashes");
 
 	@Test

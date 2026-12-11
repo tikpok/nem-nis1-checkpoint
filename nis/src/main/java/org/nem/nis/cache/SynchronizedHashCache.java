@@ -1,5 +1,6 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.*;
 import org.nem.core.crypto.Hash;
 import org.nem.core.model.*;
@@ -130,6 +131,18 @@ public class SynchronizedHashCache implements HashCache, CopyableCache<Synchroni
 	public SynchronizedHashCache deepCopy() {
 		synchronized (this.lock) {
 			return new SynchronizedHashCache(this.cache.deepCopy());
+		}
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		synchronized (this.lock) {
+			this.cache.writeCheckpoint(out);
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		synchronized (this.lock) {
+			this.cache.readCheckpoint(in);
 		}
 	}
 }

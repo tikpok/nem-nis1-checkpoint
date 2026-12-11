@@ -8,6 +8,7 @@ import org.hibernate.*;
 import org.hibernate.criterion.*;
 import org.hibernate.type.LongType;
 import org.nem.core.crypto.HashChain;
+import org.nem.core.crypto.PublicKey;
 import org.nem.core.model.*;
 import org.nem.core.model.mosaic.MosaicId;
 import org.nem.core.model.namespace.NamespaceId;
@@ -140,6 +141,41 @@ public class BlockDaoImpl implements BlockDao {
 	@Transactional(readOnly = true)
 	public Long count() {
 		return (Long) this.getCurrentSession().createQuery("select count (*) from DbBlock").uniqueResult();
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public DbBlock findTip() {
+		final List<Long> heights = HibernateUtils.listAndCast(this.getCurrentSession()
+				.createQuery("select b.height from DbBlock b order by b.height desc").setMaxResults(1));
+		return heights.isEmpty() ? null : this.findByHeight(new BlockHeight(heights.get(0)));
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache destination) {
+		final Query query = this.getCurrentSession().createSQLQuery("SELECT d.namespaceId, d.name, d.id "
+				+ "FROM mosaicDefinitionCreationTransactions t JOIN mosaicDefinitions d ON d.id=t.mosaicDefinitionId "
+				+ "JOIN blocks b ON b.id=t.blockId LEFT JOIN multisigTransactions m ON m.mosaicDefinitionCreationId=t.id "
+				+ "WHERE b.height BETWEEN 2 AND :height AND (t.senderProof IS NOT NULL OR m.id IS NOT NULL) "
+				+ "ORDER BY b.height, CASE WHEN m.id IS NULL THEN 0 ELSE 1 END, COALESCE(m.id, t.id)");
+		query.setParameter("height", height.getRaw());
+		final List<Object[]> rows = HibernateUtils.listAndCast(query);
+		for (final Object[] row : rows) {
+			destination.add(new MosaicId(new NamespaceId((String) row[0]), (String) row[1]), new DbMosaicId(((Number) row[2]).longValue()));
+		}
+	}
+
+	@Override
+	@Transactional(readOnly = true)
+	public Map<String, PublicKey> loadCheckpointPublicKeys() {
+		final Query query = this.getCurrentSession().createQuery("select a.printableKey, a.publicKey from DbAccount a where a.publicKey is not null");
+		final List<Object[]> rows = HibernateUtils.listAndCast(query);
+		final Map<String, PublicKey> keys = new HashMap<>();
+		for (final Object[] row : rows) {
+			keys.put((String) row[0], new PublicKey((byte[]) row[1]));
+		}
+		return keys;
 	}
 
 	// region find*
@@ -416,9 +452,13 @@ public class BlockDaoImpl implements BlockDao {
 	}
 
 	private void addToMosaicIdsCache(final DbBlock block) {
+		addToMosaicIdsCache(block, this.mosaicIdCache);
+	}
+
+	public static void addToMosaicIdsCache(final DbBlock block, final MosaicIdCache destination) {
 		// make copies of DbMosaicId because hibernate might have issues if the original objects are modified
 		getDbMosaicDefinitionCreationTransactions(block).stream().map(DbMosaicDefinitionCreationTransaction::getMosaicDefinition)
-				.forEach(m -> this.mosaicIdCache.add(createMosaicId(m), new DbMosaicId(m.getId())));
+				.forEach(m -> destination.add(createMosaicId(m), new DbMosaicId(m.getId())));
 	}
 
 	private static List<DbMosaicDefinitionCreationTransaction> getDbMosaicDefinitionCreationTransactions(final DbBlock block) {

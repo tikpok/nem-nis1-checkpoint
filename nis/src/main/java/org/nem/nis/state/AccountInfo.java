@@ -1,8 +1,10 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.*;
 import org.nem.core.model.mosaic.MosaicId;
 import org.nem.core.model.primitive.*;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * Information about an account.
@@ -156,5 +158,32 @@ public class AccountInfo implements ReadOnlyAccountInfo {
 		copy.refCount = this.refCount;
 		copy.mosaicIds.addAll(this.mosaicIds); // mosaic ids are immutable
 		return copy;
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		out.writeBoolean(null != this.label);
+		if (null != this.label) {
+			out.writeUTF(this.label);
+		}
+		out.writeLong(this.balance.getNumMicroNem());
+		out.writeLong(this.harvestedBlocks.getRaw());
+		out.writeLong(this.refCount.getRaw());
+		CheckpointData.writeCount(out, this.mosaicIds.size());
+		for (final MosaicId mosaicId : this.mosaicIds) {
+			CheckpointData.writeMosaicId(out, mosaicId);
+		}
+	}
+
+	static AccountInfo readCheckpoint(final DataInput in) throws IOException {
+		final AccountInfo info = new AccountInfo();
+		info.label = in.readBoolean() ? in.readUTF() : null;
+		info.balance = Amount.fromMicroNem(in.readLong());
+		info.harvestedBlocks = new BlockAmount(in.readLong());
+		info.refCount = new ReferenceCount(in.readLong());
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			CheckpointData.require(info.mosaicIds.add(CheckpointData.readMosaicId(in)), "duplicate account mosaic");
+		}
+		return info;
 	}
 }

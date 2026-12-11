@@ -7,7 +7,7 @@ import org.nem.nis.dbmodel.DbMosaicId;
  * A synchronized mosaic id cache implementation.
  */
 public class SynchronizedMosaicIdCache implements MosaicIdCache {
-	private final DefaultMosaicIdCache cache;
+	private DefaultMosaicIdCache cache;
 	private final Object lock = new Object();
 
 	/**
@@ -17,6 +17,12 @@ public class SynchronizedMosaicIdCache implements MosaicIdCache {
 	 */
 	public SynchronizedMosaicIdCache(final DefaultMosaicIdCache cache) {
 		this.cache = cache;
+	}
+
+	public void replaceWith(final DefaultMosaicIdCache cache) {
+		synchronized (this.lock) {
+			this.cache = cache;
+		}
 	}
 
 	@Override

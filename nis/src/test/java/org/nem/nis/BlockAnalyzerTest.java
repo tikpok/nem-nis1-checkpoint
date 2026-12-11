@@ -1,5 +1,8 @@
 package org.nem.nis;
 
+import java.io.*;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.util.*;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.core.IsEqual;
@@ -11,11 +14,13 @@ import org.nem.core.model.primitive.*;
 import org.nem.core.test.Utils;
 import org.nem.core.time.TimeInstant;
 import org.nem.nis.cache.*;
+import org.nem.nis.cache.DefaultNisCache.DefaultNisCacheCopy;
 import org.nem.nis.mappers.*;
 import org.nem.nis.pox.ImportanceCalculator;
 import org.nem.nis.secret.ObserverOption;
 import org.nem.nis.service.BlockChainLastBlockLayer;
 import org.nem.nis.state.AccountState;
+import org.nem.nis.state.ReadOnlyAccountState;
 import org.nem.nis.sync.BlockChainScoreManager;
 import org.nem.nis.test.*;
 
@@ -219,6 +224,91 @@ public class BlockAnalyzerTest {
 		MatcherAssert.assertThat(success, IsEqual.equalTo(false));
 	}
 
+	@Test
+	public void checkpointReplayMatchesFullAnalysisAcrossImportanceAndPruningBoundaries() throws Exception {
+		final TestContext context = new TestContext(NisUtils.createImportanceCalculator());
+		final Block genesis = context.blockAnalyzer.loadNemesisBlock();
+		final Account owner = new Account(new KeyPair(TEST_ADDRESS1_PK));
+		final Account delegate = Utils.generateRandomAccount();
+		final EnumSet<ObserverOption> options = EnumSet.of(ObserverOption.NoHistoricalDataPruning);
+		final List<Block> blocks = new ArrayList<>();
+		Block parent = genesis;
+		for (int i = 2; i <= 730; ++i) {
+			final TimeInstant time = new TimeInstant(i * 60);
+			final Block block = new Block(owner, parent, time);
+			if (2 == i || 361 == i) {
+				final Transaction transfer = new TransferTransaction(time, owner, new Account(TEST_ADDRESS2), Amount.fromNem(123), null);
+				transfer.setFee(Amount.fromNem(1));
+				transfer.setDeadline(time.addMinutes(10));
+				transfer.sign();
+				block.addTransaction(transfer);
+			}
+			if (360 == i) {
+				final Transaction link = new ImportanceTransferTransaction(time, owner, ImportanceTransferMode.Activate, delegate);
+				link.setFee(Amount.fromNem(1));
+				link.setDeadline(time.addMinutes(10));
+				link.sign();
+				block.addTransaction(link);
+			}
+			block.sign();
+			blocks.add(block);
+			parent = block;
+		}
+		context.fillDatabase(genesis, blocks);
+
+		final NisCache baseline = context.nisCache.copy();
+		Assert.assertTrue(context.blockAnalyzer.analyze(baseline, options));
+		final var anchor = context.blockDao.findByHeight(new BlockHeight(358));
+		final DefaultMosaicIdCache ids = new DefaultMosaicIdCache();
+		final DefaultNisCacheCopy prefix = ((DefaultNisCache) context.nisCache).copyForCheckpoint();
+		final var prefixResult = context.blockAnalyzer.replay(prefix, options, null, BlockChainScore.ZERO, anchor, ids, () -> false);
+		final var bytes = new ByteArrayOutputStream();
+		prefix.writeCheckpoint(new DataOutputStream(bytes));
+
+		final DefaultNisCacheCopy restored = ((DefaultNisCache) context.nisCache).copyForCheckpoint();
+		restored.readCheckpoint(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+		final var tip = context.blockDao.findTip();
+		final var result = context.blockAnalyzer.replay(restored, options, anchor, prefixResult.score, tip, ids, () -> false);
+		context.blockAnalyzer.recalculateImportancesAtHeight(restored, new BlockHeight(tip.getHeight()));
+		Assert.assertEquals(context.scoreManager.getScore(), result.score);
+		Assert.assertEquals(context.blockChainLastBlockLayer.getLastDbBlock().getBlockHash(), result.tip.getBlockHash());
+		Assert.assertArrayEquals(accountDigest(baseline, new BlockHeight(tip.getHeight())), accountDigest(restored, new BlockHeight(tip.getHeight())));
+		for (final Block block : blocks) {
+			for (final Transaction transfer : block.getTransactions()) {
+				final Hash hash = HashUtils.calculateHash(transfer);
+				Assert.assertEquals(baseline.getTransactionHashCache().hashExists(hash), restored.getTransactionHashCache().hashExists(hash));
+			}
+		}
+	}
+
+	private static byte[] accountDigest(final ReadOnlyNisCache cache, final BlockHeight tip) throws Exception {
+		final MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+			final List<ReadOnlyAccountState> states = new ArrayList<>(cache.getAccountStateCache().contents().asCollection());
+			states.sort(Comparator.comparing(ReadOnlyAccountState::getAddress));
+			for (final ReadOnlyAccountState state : states) {
+				out.writeUTF(state.getAddress().getEncoded());
+				out.writeLong(state.getAccountInfo().getBalance().getNumMicroNem());
+				out.writeLong(state.getAccountInfo().getHarvestedBlocks().getRaw());
+				out.writeLong(state.getAccountInfo().getReferenceCount().getRaw());
+				final var importance = state.getImportanceInfo();
+				out.writeLong(importance.isSet() ? importance.getHeight().getRaw() : 0);
+				out.writeDouble(importance.isSet() ? importance.getImportance(importance.getHeight()) : 0);
+				out.writeDouble(state.getImportanceInfo().getLastPageRank());
+				for (long raw = 1; raw <= tip.getRaw(); ++raw) {
+					final BlockHeight height = new BlockHeight(raw);
+					out.writeDouble(state.getHistoricalImportances().getHistoricalImportance(height));
+					out.writeDouble(state.getHistoricalImportances().getHistoricalPageRank(height));
+					out.writeLong(state.getWeightedBalances().getVested(height).getNumMicroNem());
+					out.writeLong(state.getWeightedBalances().getUnvested(height).getNumMicroNem());
+					final var link = state.getRemoteLinks().getActive(height);
+					out.writeUTF(null == link ? "" : link.getLinkedAddress().getEncoded() + link.getMode());
+				}
+			}
+		}
+		return digest.digest();
+	}
+
 	private static Amount getBalance(final ReadOnlyNisCache cache, final Address address) {
 		return cache.getAccountStateCache().findStateByAddress(address).getAccountInfo().getBalance();
 	}
@@ -230,7 +320,7 @@ public class BlockAnalyzerTest {
 
 	private class TestContext {
 		private static final int ESTIMATED_BLOCKS_PER_YEAR = 1234;
-		private final ImportanceCalculator importanceCalculator = Mockito.spy(new MockImportanceCalculator());
+		private final ImportanceCalculator importanceCalculator;
 		private final ReadOnlyNisCache nisCache;
 		private final MockAccountDao accountDao = Mockito.spy(new MockAccountDao());
 		private final MockBlockDao blockDao = Mockito.spy(new MockBlockDao(MockBlockDao.MockBlockDaoMode.MultipleBlocks, this.accountDao));
@@ -242,6 +332,11 @@ public class BlockAnalyzerTest {
 		private final BlockAnalyzer blockAnalyzer;
 
 		private TestContext() {
+			this(new MockImportanceCalculator());
+		}
+
+		private TestContext(final ImportanceCalculator calculator) {
+			this.importanceCalculator = Mockito.spy(calculator);
 			final DefaultPoxFacade poxFacade = new DefaultPoxFacade(this.importanceCalculator);
 			final ForkConfiguration forkConfiguration = new ForkConfiguration.Builder().build();
 			this.nisCache = NisCacheFactory.createReal(poxFacade, forkConfiguration.getMosaicRedefinitionForkHeight());

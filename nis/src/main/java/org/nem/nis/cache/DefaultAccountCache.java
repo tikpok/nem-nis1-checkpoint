@@ -1,10 +1,12 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.*;
 import java.util.function.*;
 import java.util.stream.Collectors;
 import org.nem.core.model.*;
 import org.nem.nis.cache.delta.*;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * A simple, in-memory account cache that implements AccountLookup and provides the lookup of accounts by their addresses.
@@ -129,5 +131,21 @@ public class DefaultAccountCache implements ExtendedAccountCache<DefaultAccountC
 		}
 
 		return new DefaultAccountCache(this.addressToAccountMap.deepCopy());
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.size());
+		for (final Account account : this.contents().asCollection()) {
+			CheckpointData.writeAddress(out, account.getAddress());
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			final Address address = CheckpointData.readAddress(in);
+			CheckpointData.require(!this.isKnownAddress(address), "duplicate account");
+			this.addAccountToCache(address);
+		}
 	}
 }

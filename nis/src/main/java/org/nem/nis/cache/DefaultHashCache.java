@@ -1,10 +1,13 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.*;
 import org.nem.core.crypto.Hash;
 import org.nem.core.model.*;
+import org.nem.core.model.primitive.BlockHeight;
 import org.nem.core.time.TimeInstant;
 import org.nem.nis.cache.delta.*;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * General class for holding hashes and checking for duplicate hashes. Supports pruning.
@@ -167,5 +170,24 @@ public class DefaultHashCache implements HashCache, CopyableCache<DefaultHashCac
 		}
 
 		return new DefaultHashCache(this.map.deepCopy(), this.navigationalMap.deepCopy(), this.retentionTime);
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.map.size());
+		for (final var entry : this.map.entrySet()) {
+			out.write(entry.getKey().getRaw());
+			out.writeLong(entry.getValue().getHeight().getRaw());
+			out.writeInt(entry.getValue().getTimeStamp().getRawTime());
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			final Hash hash = CheckpointData.readHash(in);
+			final BlockHeight height = new BlockHeight(in.readLong());
+			final TimeInstant time = new TimeInstant(in.readInt());
+			this.put(new HashMetaDataPair(hash, new HashMetaData(height, time)));
+		}
 	}
 }

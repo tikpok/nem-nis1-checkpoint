@@ -19,8 +19,8 @@ public class BlockChainLastBlockLayer {
 	private final BlockDao blockDao;
 	private final NisModelToDbModelMapper mapper;
 
-	private boolean isLoading;
-	private DbBlock lastBlock;
+	private volatile boolean isLoading;
+	private volatile DbBlock lastBlock;
 
 	@Autowired(required = true)
 	public BlockChainLastBlockLayer(final BlockDao blockDao, final NisModelToDbModelMapper mapper) {

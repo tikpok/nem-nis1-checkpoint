@@ -51,7 +51,7 @@ public abstract class AbstractServerBootstrapper {
 		server.setHandler(this.createHandlers());
 		server.setDumpAfterStart(false);
 		server.setDumpBeforeStop(false);
-		server.setStopAtShutdown(true);
+		server.setStopAtShutdown(!CommonStarter.INSTANCE.hasManagedShutdown());
 		return server;
 	}
 

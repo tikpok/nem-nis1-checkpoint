@@ -1,10 +1,12 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.nem.core.model.NemGlobals;
 import org.nem.core.model.primitive.*;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * WeightedBalances implementation that converts balances from unvested to vested as time passes.
@@ -203,4 +205,20 @@ public class TimeBasedVestingWeightedBalances implements WeightedBalances {
 	}
 
 	// endregion
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.balances.size());
+		for (final WeightedBalance balance : this.balances) {
+			balance.writeCheckpoint(out);
+		}
+	}
+
+	static TimeBasedVestingWeightedBalances readCheckpoint(final DataInput in) throws IOException {
+		final TimeBasedVestingWeightedBalances balances = new TimeBasedVestingWeightedBalances();
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			balances.balances.add(WeightedBalance.readCheckpoint(in));
+		}
+		return balances;
+	}
 }

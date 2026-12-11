@@ -5,6 +5,8 @@ import java.net.*;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.logging.*;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.api.ContentResponse;
@@ -41,10 +43,14 @@ public class CommonStarter {
 
 	private static final Closeable FILE_LOCK_HANDLE;
 
-	private AnnotationConfigApplicationContext appCtx;
+	private volatile AnnotationConfigApplicationContext appCtx;
 	private NemConfigurationPolicy configurationPolicy;
 
-	private final Collection<Server> servers = new ArrayList<>();
+	private final Collection<Server> servers = new CopyOnWriteArrayList<>();
+	private final Object shutdownLock = new Object();
+	private volatile boolean stopping;
+	private volatile Runnable closeDatabase;
+	private volatile ShutdownActions shutdownActions;
 
 	static {
 		// initialize logging before anything is logged; otherwise not all
@@ -75,6 +81,7 @@ public class CommonStarter {
 	}
 
 	private void bootAndWait(final String[] args) {
+		Runtime.getRuntime().addShutdownHook(new Thread(this::stopManagedServer, "nem-shutdown"));
 		try {
 			this.boot(args);
 			for (final Server server : this.servers) {
@@ -85,13 +92,16 @@ public class CommonStarter {
 		} catch (final Exception e) {
 			LOGGER.log(Level.SEVERE, "Stopping Jetty Server.", e);
 		} finally {
+			this.stopManagedServer();
 			// Last chance to save configuration
 			LOGGER.info(String.format("%s %s shutdown...", META_DATA.getAppName(), META_DATA.getVersion()));
 		}
 	}
 
 	private void initializeConfigurationPolicy() {
-		this.appCtx = new AnnotationConfigApplicationContext("org.nem.specific.deploy.appconfig");
+		this.appCtx = new AnnotationConfigApplicationContext();
+		this.appCtx.scan("org.nem.specific.deploy.appconfig");
+		this.appCtx.refresh();
 		this.configurationPolicy = this.appCtx.getBean(NemConfigurationPolicy.class);
 	}
 
@@ -122,12 +132,72 @@ public class CommonStarter {
 	 * Stops the server synchronously on the current thread.
 	 */
 	public void stopServer() {
-		try {
-			for (final Server server : this.servers) {
+		if (this.hasManagedShutdown()) {
+			this.stopManagedServer();
+			return;
+		}
+		this.stopJetty();
+	}
+
+	private void stopJetty() {
+		for (final Server server : this.servers) {
+			try {
 				server.stop();
+			} catch (final Exception e) {
+				LOGGER.log(Level.SEVERE, "Can't stop server.", e);
 			}
-		} catch (final Exception e) {
-			LOGGER.log(Level.SEVERE, "Can't stop server.", e);
+		}
+	}
+
+	/** Installs an ordered shutdown before opening an application-managed database. */
+	public void manageDatabaseShutdown(final Runnable close) {
+		this.closeDatabase = close;
+	}
+
+	public boolean hasManagedShutdown() {
+		return null != this.closeDatabase;
+	}
+
+	public void setShutdownActions(final Runnable quiesce, final Runnable prepare, final Consumer<Boolean> finish) {
+		this.shutdownActions = new ShutdownActions(quiesce, prepare, finish);
+	}
+
+	private void stopManagedServer() {
+		final Runnable close = this.closeDatabase;
+		if (null == close) {
+			return;
+		}
+
+		synchronized (this.shutdownLock) {
+			if (this.stopping) {
+				return;
+			}
+			this.stopping = true;
+			final ShutdownActions actions = this.shutdownActions;
+			if (null != actions) {
+				this.invokeShutdownStep(actions.quiesce);
+			}
+			this.stopJetty();
+			if (null != actions) {
+				this.invokeShutdownStep(actions.prepare);
+			}
+			if (null != this.appCtx) {
+				this.invokeShutdownStep(this.appCtx::close);
+			}
+			final boolean closed = this.invokeShutdownStep(close);
+			if (null != actions) {
+				this.invokeShutdownStep(() -> actions.finish.accept(closed));
+			}
+		}
+	}
+
+	private boolean invokeShutdownStep(final Runnable action) {
+		try {
+			action.run();
+			return true;
+		} catch (final RuntimeException e) {
+			LOGGER.log(Level.SEVERE, "Managed shutdown step failed", e);
+			return false;
 		}
 	}
 
@@ -189,7 +259,32 @@ public class CommonStarter {
 	}
 
 	private void start(final Server server, final CommonConfiguration configuration) throws Exception {
+		if (this.stopping) {
+			return;
+		}
+		if (this.hasManagedShutdown()) {
+			this.servers.add(server);
+			if (!this.stopping) {
+				this.startServer(server, new URL(configuration.getShutdownUrl()));
+			}
+			if (this.stopping) {
+				server.stop();
+			}
+			return;
+		}
 		this.startServer(server, new URL(configuration.getShutdownUrl()));
 		this.servers.add(server);
+	}
+
+	private static final class ShutdownActions {
+		private final Runnable quiesce;
+		private final Runnable prepare;
+		private final Consumer<Boolean> finish;
+
+		private ShutdownActions(final Runnable quiesce, final Runnable prepare, final Consumer<Boolean> finish) {
+			this.quiesce = quiesce;
+			this.prepare = prepare;
+			this.finish = finish;
+		}
 	}
 }

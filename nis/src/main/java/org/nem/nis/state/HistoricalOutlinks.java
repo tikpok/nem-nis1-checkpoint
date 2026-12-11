@@ -1,9 +1,11 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.nem.core.model.Address;
 import org.nem.core.model.primitive.*;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * A collection of historical outlinks.
@@ -105,5 +107,33 @@ public class HistoricalOutlinks {
 		final HistoricalOutlinks copy = new HistoricalOutlinks();
 		copy.outlinks.addAll(this.outlinks.stream().map(HistoricalOutlink::copy).collect(Collectors.toList()));
 		return copy;
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.outlinks.size());
+		for (final HistoricalOutlink group : this.outlinks) {
+			out.writeLong(group.getHeight().getRaw());
+			CheckpointData.writeCount(out, group.size());
+			for (final AccountLink link : group.getOutlinks()) {
+				out.writeLong(link.getHeight().getRaw());
+				out.writeLong(link.getAmount().getNumMicroNem());
+				CheckpointData.writeAddress(out, link.getOtherAccountAddress());
+			}
+		}
+	}
+
+	static HistoricalOutlinks readCheckpoint(final DataInput in) throws IOException {
+		final HistoricalOutlinks result = new HistoricalOutlinks();
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			final HistoricalOutlink group = new HistoricalOutlink(new BlockHeight(in.readLong()));
+			final int links = CheckpointData.readCount(in);
+			for (int j = 0; j < links; ++j) {
+				group.getOutlinks().add(new AccountLink(new BlockHeight(in.readLong()), Amount.fromMicroNem(in.readLong()),
+						CheckpointData.readAddress(in)));
+			}
+			result.outlinks.add(group);
+		}
+		return result;
 	}
 }

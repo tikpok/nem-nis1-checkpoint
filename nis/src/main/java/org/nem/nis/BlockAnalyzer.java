@@ -1,6 +1,7 @@
 package org.nem.nis;
 
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 import org.nem.core.crypto.Hash;
 import org.nem.core.model.*;
@@ -11,6 +12,7 @@ import org.nem.core.time.TimeInstant;
 import org.nem.nis.cache.*;
 import org.nem.nis.chain.BlockExecutor;
 import org.nem.nis.dao.BlockDao;
+import org.nem.nis.dao.BlockDaoImpl;
 import org.nem.nis.dbmodel.DbBlock;
 import org.nem.nis.mappers.*;
 import org.nem.nis.secret.*;
@@ -132,11 +134,79 @@ public class BlockAnalyzer {
 		return true;
 	}
 
-	private void recalculateImportancesAtHeight(final NisCache nisCache, final BlockHeight height) {
+	public void recalculateImportancesAtHeight(final NisCache nisCache, final BlockHeight height) {
 		final BlockTransactionObserver recalculateObserver = new RecalculateImportancesObserver(nisCache);
 		recalculateObserver.notify(new BalanceAdjustmentNotification(NotificationType.BlockHarvest,
 				new Account(this.nemesisBlockInfo.getAddress()), Amount.ZERO),
 				new BlockNotificationContext(height, TimeInstant.ZERO, NotificationTrigger.Execute));
+	}
+
+	/** Replays committed DB blocks using local score, tip and mosaic index state. */
+	public ReplayResult replay(final NisCache cache, final EnumSet<ObserverOption> options, final DbBlock anchor,
+			final BlockChainScore initialScore, final DbBlock tip, final MosaicIdCache mosaicIds, final BooleanSupplier cancelled) {
+		final DbBlock genesis = this.blockDao.findByHeight(BlockHeight.ONE);
+		if (null == genesis || !this.nemesisBlockInfo.getGenerationHash().equals(genesis.getGenerationHash())) {
+			throw new IllegalStateException("nemesis generation hash mismatch");
+		}
+		final Block nemesis = null == anchor ? this.loadNemesisBlock(cache) : this.loadNemesisBlock();
+		if (!genesis.getBlockHash().equals(HashUtils.calculateHash(nemesis))) {
+			throw new IllegalStateException("nemesis block hash mismatch");
+		}
+
+		final BlockExecutor executor = new BlockExecutor(cache);
+		final BlockTransactionObserver observer = new BlockTransactionObserverFactory(options, this.estimatedBlocksPerYear,
+				this.forkConfiguration).createExecuteCommitObserver(cache);
+		final NisDbModelToModelMapper mapper = new NisMapperFactory(new DefaultMapperFactory(mosaicIds))
+				.createDbModelToModelNisMapper(cache.getAccountCache());
+		final BlockScorer scorer = new BlockScorer(cache.getAccountStateCache());
+		DbBlock lastBlock = null == anchor ? genesis : anchor;
+		BlockChainScore score = initialScore;
+		Block parent = null;
+		if (null == anchor) {
+			parent = mapper.map(genesis);
+			executor.execute(parent, observer);
+		} else if (lastBlock.getHeight() < tip.getHeight()) {
+			parent = mapper.map(lastBlock);
+		}
+
+		while (lastBlock.getHeight() < tip.getHeight()) {
+			if (cancelled.getAsBoolean()) {
+				throw new java.util.concurrent.CancellationException("checkpoint replay cancelled");
+			}
+			final long height = lastBlock.getHeight();
+			final long batchRemaining = NUM_BLOCKS_TO_PULL_AT_ONCE - ((height - 1) % NUM_BLOCKS_TO_PULL_AT_ONCE);
+			final int limit = (int) Math.min(batchRemaining, tip.getHeight() - height);
+			final Collection<DbBlock> batch = this.blockDao.getBlocksAfter(new BlockHeight(height), limit);
+			if (batch.size() != limit) {
+				throw new IllegalStateException("incomplete block batch after " + height);
+			}
+			batch.forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, mosaicIds));
+			for (final DbBlock dbBlock : batch) {
+				if (dbBlock.getHeight() != lastBlock.getHeight() + 1 || !dbBlock.getPrevBlockHash().equals(lastBlock.getBlockHash())) {
+					throw new IllegalStateException("discontinuous chain at " + dbBlock.getHeight());
+				}
+				final Block block = mapper.map(dbBlock);
+				score = score.add(new BlockChainScore(scorer.calculateBlockScore(parent, block)));
+				executor.execute(block, observer);
+				parent = block;
+				lastBlock = dbBlock;
+			}
+		}
+
+		if (!lastBlock.getHeight().equals(tip.getHeight()) || !lastBlock.getBlockHash().equals(tip.getBlockHash())) {
+			throw new IllegalStateException("DB tip changed during replay");
+		}
+		return new ReplayResult(lastBlock, score);
+	}
+
+	public static final class ReplayResult {
+		public final DbBlock tip;
+		public final BlockChainScore score;
+
+		private ReplayResult(final DbBlock tip, final BlockChainScore score) {
+			this.tip = tip;
+			this.score = score;
+		}
 	}
 
 	private static class BlockIterator {

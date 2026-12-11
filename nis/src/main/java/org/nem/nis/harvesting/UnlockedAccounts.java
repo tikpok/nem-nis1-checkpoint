@@ -1,37 +1,51 @@
 package org.nem.nis.harvesting;
 
+import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Logger;
 import java.util.stream.Collectors;
+import org.nem.core.crypto.PrivateKey;
 import org.nem.core.model.*;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.core.serialization.AccountLookup;
 import org.nem.nis.cache.ReadOnlyAccountStateCache;
 import org.nem.nis.service.BlockChainLastBlockLayer;
-import org.nem.nis.state.ReadOnlyAccountState;
+import org.nem.nis.state.*;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
  * Manages a collection of accounts eligible for harvesting.
  */
-public class UnlockedAccounts implements Iterable<Account> {
+public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
+	private static final Logger LOGGER = Logger.getLogger(UnlockedAccounts.class.getName());
 	private final AccountLookup accountLookup;
 	private final ReadOnlyAccountStateCache accountStateCache;
 	private final BlockChainLastBlockLayer blockChainLastBlockLayer;
 	private final CanHarvestPredicate canHarvestPredicate;
 	private final int maxUnlockedAccounts;
 	private final Set<Account> unlocked;
+	private final DelegatedHarvesterStore store;
+	private Set<Address> allowedForRestore;
+	private BlockHeight lastRestoreHeight;
 
 	@Autowired(required = true)
 	public UnlockedAccounts(final AccountLookup accountLookup, final ReadOnlyAccountStateCache accountStateCache,
 			final BlockChainLastBlockLayer blockChainLastBlockLayer, final CanHarvestPredicate canHarvestPredicate,
 			final int maxUnlockedAccounts) {
+		this(accountLookup, accountStateCache, blockChainLastBlockLayer, canHarvestPredicate, maxUnlockedAccounts, null);
+	}
+
+	public UnlockedAccounts(final AccountLookup accountLookup, final ReadOnlyAccountStateCache accountStateCache,
+			final BlockChainLastBlockLayer blockChainLastBlockLayer, final CanHarvestPredicate canHarvestPredicate,
+			final int maxUnlockedAccounts, final DelegatedHarvesterStore store) {
 		this.accountLookup = accountLookup;
 		this.accountStateCache = accountStateCache;
 		this.blockChainLastBlockLayer = blockChainLastBlockLayer;
 		this.canHarvestPredicate = canHarvestPredicate;
 		this.maxUnlockedAccounts = maxUnlockedAccounts;
 		this.unlocked = ConcurrentHashMap.newKeySet();
+		this.store = store;
 	}
 
 	private UnlockResult checkAccount(final Account account, final BlockHeight height) {
@@ -54,8 +68,18 @@ public class UnlockedAccounts implements Iterable<Account> {
 	 * @param account The account.
 	 * @return The unlocking result.
 	 */
-	public UnlockResult addUnlockedAccount(final Account account) {
-		if (this.unlocked.size() == this.maxUnlockedAccounts) {
+	public synchronized UnlockResult addUnlockedAccount(final Account account) {
+		return this.unlock(account, null);
+	}
+
+	public synchronized UnlockResult addUnlockedAccountFromClient(final Account account, final PrivateKey key) {
+		final boolean shouldPersist = null != this.store && this.accountLookup.isKnownAddress(account.getAddress())
+				&& this.hasRemoteActivation(account);
+		return this.unlock(account, shouldPersist ? key : null);
+	}
+
+	private UnlockResult unlock(final Account account, final PrivateKey key) {
+		if (this.unlocked.size() >= this.maxUnlockedAccounts && (null == key || !this.unlocked.contains(account))) {
 			return UnlockResult.FAILURE_SERVER_LIMIT;
 		}
 
@@ -66,10 +90,53 @@ public class UnlockedAccounts implements Iterable<Account> {
 		final BlockHeight currentHeight = this.blockChainLastBlockLayer.getLastBlockHeight();
 		final UnlockResult result = checkAccount(account, currentHeight);
 		if (UnlockResult.SUCCESS == result) {
+			if (null != key) {
+				try {
+					this.store.put(account, key);
+				} catch (final IOException e) {
+					LOGGER.warning("could not save delegated harvester registration");
+					return UnlockResult.FAILURE_PERSISTENCE;
+				}
+			}
 			this.unlocked.add(account);
 		}
 
 		return result;
+	}
+
+	private boolean hasRemoteActivation(final Account account) {
+		final ReadOnlyRemoteLinks links = this.accountStateCache.findStateByAddress(account.getAddress()).getRemoteLinks();
+		return links.isRemoteHarvester() && ImportanceTransferMode.Activate == links.getCurrent().getMode();
+	}
+
+	public synchronized void restoreDelegatedAccounts(final Address[] allowedAddresses) {
+		if (null != this.store && this.store.isAvailable()) {
+			this.allowedForRestore = new HashSet<>(Arrays.asList(allowedAddresses));
+			this.restoreAt(this.blockChainLastBlockLayer.getLastBlockHeight());
+		}
+	}
+
+	private void restoreAt(final BlockHeight height) {
+		this.lastRestoreHeight = height;
+		for (final Account account : this.store.accounts()) {
+			final Address address = account.getAddress();
+			if (!this.accountLookup.isKnownAddress(address)) {
+				continue;
+			}
+			final var status = this.accountStateCache.findStateByAddress(address).getRemoteLinks().getRemoteStatus(height);
+			if (RemoteStatus.REMOTE_INACTIVE == status) {
+				try {
+					this.store.remove(account);
+				} catch (final IOException e) {
+					LOGGER.warning("could not remove expired delegated harvester registration");
+				}
+			} else if (!this.unlocked.contains(account) && RemoteStatus.REMOTE_ACTIVE == status && this.hasRemoteActivation(account)
+					&& (this.allowedForRestore.isEmpty() || this.allowedForRestore.contains(address))) {
+				if (UnlockResult.SUCCESS == this.unlock(account, null)) {
+					LOGGER.info("restored delegated harvesting for " + address);
+				}
+			}
+		}
 	}
 
 	/**
@@ -77,7 +144,18 @@ public class UnlockedAccounts implements Iterable<Account> {
 	 *
 	 * @param account The account.
 	 */
-	public void removeUnlockedAccount(final Account account) {
+	public synchronized void removeUnlockedAccount(final Account account) {
+		if (null != this.store) {
+			try {
+				if (this.store.isAvailable()) {
+					this.store.remove(account);
+				} else if (this.hasRemoteActivation(account)) {
+					throw new IOException("harvester store is unavailable");
+				}
+			} catch (final IOException e) {
+				throw new IllegalStateException("could not remove delegated harvester registration", e);
+			}
+		}
 		if (this.accountLookup.isKnownAddress(account.getAddress())) {
 			this.unlocked.remove(account);
 		}
@@ -99,10 +177,16 @@ public class UnlockedAccounts implements Iterable<Account> {
 	 *
 	 * @param height The height at which to check the accounts.
 	 */
-	public void prune(final BlockHeight height) {
+	public synchronized void prune(final BlockHeight height) {
 		final Set<Account> accountsToRemove = this.unlocked.stream()
 				.filter(account -> UnlockResult.SUCCESS != this.checkAccount(account, height)).collect(Collectors.toSet());
 		this.unlocked.removeAll(accountsToRemove);
+		if (null != this.allowedForRestore) {
+			final BlockHeight appliedHeight = this.blockChainLastBlockLayer.getLastBlockHeight();
+			if (!appliedHeight.equals(this.lastRestoreHeight)) {
+				this.restoreAt(appliedHeight);
+			}
+		}
 	}
 
 	/**
@@ -142,5 +226,12 @@ public class UnlockedAccounts implements Iterable<Account> {
 	 */
 	public int maxSize() {
 		return this.maxUnlockedAccounts;
+	}
+
+	@Override
+	public synchronized void close() {
+		if (null != this.store) {
+			this.store.close();
+		}
 	}
 }

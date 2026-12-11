@@ -26,3 +26,13 @@ hs_err_pid*
 .vscode/
 .idea/
 *.iml
+
+# Local NIS configuration and runtime data
+/staging/
+config-user.properties
+*.mv.db
+*.h2.db
+*.trace.db
+checkpoint-*.dat
+delegates.dat
+harvester-store.key

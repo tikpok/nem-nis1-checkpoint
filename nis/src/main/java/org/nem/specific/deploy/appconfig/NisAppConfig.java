@@ -1,6 +1,7 @@
 package org.nem.specific.deploy.appconfig;
 
 import java.io.IOException;
+import java.sql.*;
 import java.util.*;
 import java.util.function.*;
 import javax.sql.DataSource;
@@ -15,6 +16,7 @@ import org.nem.nis.*;
 import org.nem.nis.audit.AuditCollection;
 import org.nem.nis.boot.*;
 import org.nem.nis.cache.*;
+import org.nem.nis.checkpoint.CheckpointManager;
 import org.nem.nis.connect.*;
 import org.nem.nis.controller.interceptors.LocalHostDetector;
 import org.nem.nis.dao.*;
@@ -93,10 +95,32 @@ public class NisAppConfig {
 
 		final DriverManagerDataSource dataSource = new DriverManagerDataSource();
 		dataSource.setDriverClassName(prop.getProperty("jdbc.driverClassName"));
-		dataSource.setUrl(jdbcUrl);
+		final boolean managed = configuration.isCheckpointEnabled() && isEmbeddedFileH2(jdbcUrl)
+				&& "org.h2.Driver".equals(prop.getProperty("jdbc.driverClassName"));
+		dataSource.setUrl(managed ? jdbcUrl + ";DB_CLOSE_ON_EXIT=FALSE" : jdbcUrl);
 		dataSource.setUsername(prop.getProperty("jdbc.username"));
 		dataSource.setPassword(prop.getProperty("jdbc.password"));
+		if (managed) {
+			CommonStarter.INSTANCE.manageDatabaseShutdown(() -> closeH2(dataSource));
+		}
 		return dataSource;
+	}
+
+	private static boolean isEmbeddedFileH2(final String url) {
+		final String normalized = url.toUpperCase(Locale.ROOT);
+		return normalized.startsWith("JDBC:H2:") && !normalized.startsWith("JDBC:H2:MEM:")
+				&& !normalized.startsWith("JDBC:H2:TCP:") && !normalized.startsWith("JDBC:H2:SSL:")
+				&& !normalized.startsWith("JDBC:H2:ZIP:") && !normalized.contains("AUTO_SERVER=")
+				&& !normalized.contains("DB_CLOSE_ON_EXIT=") && !normalized.contains("IFEXISTS=");
+	}
+
+	private static void closeH2(final DriverManagerDataSource dataSource) {
+		try (final Connection connection = DriverManager.getConnection(dataSource.getUrl() + ";IFEXISTS=TRUE", dataSource.getUsername(),
+				dataSource.getPassword()); final Statement statement = connection.createStatement()) {
+			statement.execute("SHUTDOWN");
+		} catch (final SQLException e) {
+			throw new IllegalStateException("could not close the NIS database", e);
+		}
 	}
 
 	@Bean(initMethod = "migrate")
@@ -240,7 +264,7 @@ public class NisAppConfig {
 	}
 
 	@Bean
-	public ReadOnlyNisCache nisCache() {
+	public DefaultNisCache nisCache() {
 		return new DefaultNisCache(this.accountCache(), this.accountStateCache(), this.poxFacade(), this.transactionHashCache(),
 				this.namespaceCache(), this.expiredMosaicCache());
 	}
@@ -262,8 +286,12 @@ public class NisAppConfig {
 
 	@Bean
 	public UnlockedAccounts unlockedAccounts() {
+		final NisConfiguration configuration = this.nisConfiguration();
+		final var keyFile = configuration.getDelegatedHarvesterKeyFile();
+		final var store = null == keyFile ? null
+				: new DelegatedHarvesterStore(configuration.getDelegatedHarvesterDirectory(), keyFile, configuration.getNetworkName());
 		return new UnlockedAccounts(this.accountCache(), this.accountStateCache(), this.blockChainLastBlockLayer,
-				this.canHarvestPredicate(), this.nisConfiguration().getUnlockedLimit());
+				this.canHarvestPredicate(), configuration.getUnlockedLimit(), store);
 	}
 
 	@Bean
@@ -327,8 +355,30 @@ public class NisAppConfig {
 		NemGlobals.setBlockChainConfiguration(nisConfiguration.getBlockChainConfiguration());
 		NemStateGlobals.setWeightedBalancesSupplier(this.weighedBalancesSupplier());
 
-		return new NisMain(this.blockDao, this.nisCache(), this.networkHostBootstrapper(), this.nisModelToDbModelMapper(), nisConfiguration,
-				this.blockAnalyzer(), System::exit);
+		if (!nisConfiguration.isCheckpointEnabled() || !CommonStarter.INSTANCE.hasManagedShutdown()) {
+			return new NisMain(this.blockDao, this.nisCache(), this.networkHostBootstrapper(), this.nisModelToDbModelMapper(), nisConfiguration,
+					this.blockAnalyzer(), System::exit);
+		}
+
+		final CheckpointManager checkpoint = new CheckpointManager(this.blockDao, this.blockAnalyzer(), this.blockChainUpdater(),
+				this.blockChainLastBlockLayer, this.nisCache(), this.mosaicIdCache(), this::createCheckpointCache, nisConfiguration);
+		final NisMain main = new NisMain(this.blockDao, this.nisCache(), this.networkHostBootstrapper(), this.nisModelToDbModelMapper(),
+				nisConfiguration, this.blockAnalyzer(), code -> new Thread(() -> System.exit(code), "nis-startup-failure").start(), checkpoint);
+		CommonStarter.INSTANCE.setShutdownActions(() -> {
+			checkpoint.stopAcceptingUpdates();
+			this.nisPeerNetworkHost().close();
+		}, main::prepareCheckpointShutdown, checkpoint::finishShutdown);
+		return main;
+	}
+
+	private DefaultNisCache createCheckpointCache() {
+		final NisConfiguration configuration = this.nisConfiguration();
+		return new DefaultNisCache(new SynchronizedAccountCache(new DefaultAccountCache()),
+				new SynchronizedAccountStateCache(new DefaultAccountStateCache()),
+				new SynchronizedPoxFacade(new DefaultPoxFacade(this.importanceCalculator())),
+				new SynchronizedHashCache(new DefaultHashCache(50000, configuration.getTransactionHashRetentionTime())),
+				new SynchronizedNamespaceCache(new DefaultNamespaceCache(configuration.getForkConfiguration().getMosaicRedefinitionForkHeight())),
+				new SynchronizedExpiredMosaicCache(new DefaultExpiredMosaicCache()));
 	}
 
 	@SuppressWarnings("serial")
@@ -446,7 +496,7 @@ public class NisAppConfig {
 	}
 
 	@Bean
-	public MosaicIdCache mosaicIdCache() {
+	public SynchronizedMosaicIdCache mosaicIdCache() {
 		return new SynchronizedMosaicIdCache(new DefaultMosaicIdCache());
 	}
 }

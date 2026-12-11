@@ -1,9 +1,11 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.Collection;
 import java.util.stream.Collectors;
 import org.nem.core.model.*;
 import org.nem.core.model.primitive.BlockHeight;
+import org.nem.nis.checkpoint.CheckpointData;
 import org.nem.nis.pox.ImportanceCalculator;
 import org.nem.nis.pox.poi.GroupedHeight;
 import org.nem.nis.state.AccountState;
@@ -71,5 +73,15 @@ public class DefaultPoxFacade implements PoxFacade, CopyableCache<DefaultPoxFaca
 		copy.lastRecalculationHeight = this.lastRecalculationHeight;
 		copy.lastVectorSize = this.lastVectorSize;
 		return copy;
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeOptionalHeight(out, this.lastRecalculationHeight);
+		out.writeInt(this.lastVectorSize);
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		this.lastRecalculationHeight = CheckpointData.readOptionalHeight(in);
+		this.lastVectorSize = CheckpointData.readCount(in);
 	}
 }

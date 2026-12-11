@@ -1,5 +1,6 @@
 package org.nem.specific.deploy;
 
+import java.nio.file.*;
 import java.util.*;
 import org.nem.core.crypto.PrivateKey;
 import org.nem.core.model.*;
@@ -28,6 +29,10 @@ public class NisConfiguration extends CommonConfiguration {
 	private final NodeFeature[] optionalFeatures;
 	private final Address[] allowedHarvesterAddresses;
 	private final boolean delayBlockLoading;
+	private final boolean checkpointEnabled;
+	private final String checkpointDirectory;
+	private final int checkpointKeepCount;
+	private final String delegatedHarvesterKeyFile;
 	private final BlockChainConfiguration blockChainConfiguration;
 	private final ForkConfiguration forkConfiguration;
 
@@ -86,6 +91,10 @@ public class NisConfiguration extends CommonConfiguration {
 				.map(Address::fromEncoded).toArray(Address[]::new);
 
 		this.delayBlockLoading = properties.getOptionalBoolean("nis.delayBlockLoading", true);
+		this.checkpointEnabled = properties.getOptionalBoolean("nis.checkpoint.enabled", false);
+		this.checkpointDirectory = properties.getOptionalString("nis.checkpoint.directory", "");
+		this.checkpointKeepCount = properties.getOptionalInteger("nis.checkpoint.keepCount", 2);
+		this.delegatedHarvesterKeyFile = properties.getOptionalString("nis.harvesterStore.keyFile", "");
 
 		this.blockChainConfiguration = parseBlockChainConfiguration(properties);
 
@@ -283,6 +292,28 @@ public class NisConfiguration extends CommonConfiguration {
 	 */
 	public boolean delayBlockLoading() {
 		return this.delayBlockLoading;
+	}
+
+	public boolean isCheckpointEnabled() {
+		return this.checkpointEnabled;
+	}
+
+	public Path getCheckpointDirectory() {
+		final Path home = Paths.get(this.getNemFolder());
+		return this.checkpointDirectory.isEmpty() ? home.resolve(Paths.get("nis", "data", "checkpoint", this.getNetworkName()))
+				: home.resolve(this.checkpointDirectory);
+	}
+
+	public int getCheckpointKeepCount() {
+		return Math.max(2, this.checkpointKeepCount);
+	}
+
+	public Path getDelegatedHarvesterKeyFile() {
+		return this.delegatedHarvesterKeyFile.isEmpty() ? null : Paths.get(this.getNemFolder()).resolve(this.delegatedHarvesterKeyFile);
+	}
+
+	public Path getDelegatedHarvesterDirectory() {
+		return Paths.get(this.getNemFolder(), "nis", "data", "harvester-keys", this.getNetworkName());
 	}
 
 	/**

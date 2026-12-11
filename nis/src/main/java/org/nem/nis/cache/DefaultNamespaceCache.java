@@ -1,12 +1,15 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.*;
 import java.util.stream.Collectors;
+import org.nem.core.model.Account;
 import org.nem.core.model.mosaic.MosaicConstants;
 import org.nem.core.model.namespace.*;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.nis.NemNamespaceEntry;
 import org.nem.nis.cache.delta.*;
+import org.nem.nis.checkpoint.CheckpointData;
 import org.nem.nis.state.*;
 
 /**
@@ -399,4 +402,76 @@ public class DefaultNamespaceCache implements ExtendedNamespaceCache<DefaultName
 	}
 
 	// endregion
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		final var histories = this.rootMap.readOnlyEntrySet();
+		CheckpointData.writeCount(out, histories.size());
+		for (final var entry : histories) {
+			out.writeUTF(entry.getKey().toString());
+			final var roots = entry.getValue().namespaces;
+			CheckpointData.writeCount(out, roots.size());
+			final Map<Mosaics, Integer> references = new IdentityHashMap<>();
+			for (final RootNamespace root : roots) {
+				final Namespace namespace = root.rootNamespace();
+				CheckpointData.writeAddress(out, namespace.getOwner().getAddress());
+				out.writeLong(namespace.getHeight().getRaw());
+				writeMosaics(out, references, root.root().getMosaics());
+				out.writeInt(root.children.size());
+				for (final ChildNamespace child : root.children()) {
+					out.writeUTF(child.id.toString());
+					writeMosaics(out, references, child.mosaics);
+				}
+			}
+		}
+	}
+
+	private static void writeMosaics(final DataOutput out, final Map<Mosaics, Integer> references, final Mosaics mosaics)
+			throws IOException {
+		final Integer existing = references.get(mosaics);
+		if (null != existing) {
+			out.writeInt(existing);
+			return;
+		}
+
+		CheckpointData.writeCount(out, references.size());
+		references.put(mosaics, references.size());
+		mosaics.writeCheckpoint(out);
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		final int histories = CheckpointData.readCount(in);
+		for (int i = 0; i < histories; ++i) {
+			final NamespaceId id = new NamespaceId(in.readUTF());
+			CheckpointData.require(id.isRoot() && !this.rootMap.containsKey(id), "invalid root namespace");
+			final var history = new RootNamespaceHistory(this.mosaicRedefinitionForkHeight);
+			final int roots = CheckpointData.readCount(in);
+			CheckpointData.require(0 < roots, "empty root namespace history");
+			final List<Mosaics> references = new ArrayList<>();
+			for (int j = 0; j < roots; ++j) {
+				final Account owner = new Account(CheckpointData.readAddress(in));
+				final Namespace namespace = new Namespace(id, owner, new BlockHeight(in.readLong()));
+				final Mosaics mosaics = this.readMosaics(in, references, id);
+				final int count = CheckpointData.readCount(in);
+				final var children = new ArrayList<ChildNamespace>();
+				for (int k = 0; k < count; ++k) {
+					final NamespaceId childId = new NamespaceId(in.readUTF());
+					CheckpointData.require(!childId.isRoot() && id.equals(childId.getRoot()), "invalid child namespace");
+					children.add(new ChildNamespace(childId, this.readMosaics(in, references, childId)));
+				}
+				history.namespaces.add(new RootNamespace(namespace, mosaics, children, this.mosaicRedefinitionForkHeight));
+			}
+			this.rootMap.put(id, history);
+		}
+	}
+
+	private Mosaics readMosaics(final DataInput in, final List<Mosaics> references, final NamespaceId namespaceId) throws IOException {
+		final int index = CheckpointData.readCount(in);
+		CheckpointData.require(index <= references.size(), "invalid namespace history reference");
+		if (index == references.size()) {
+			references.add(Mosaics.readCheckpoint(in, namespaceId, this.mosaicRedefinitionForkHeight));
+		}
+		final Mosaics mosaics = references.get(index);
+		CheckpointData.require(namespaceId.equals(mosaics.getNamespaceId()), "wrong namespace history reference");
+		return mosaics;
+	}
 }

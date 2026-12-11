@@ -1,5 +1,6 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import org.nem.core.model.NemGlobals;
 import org.nem.core.model.primitive.*;
 
@@ -175,5 +176,22 @@ class WeightedBalance implements Comparable<WeightedBalance> {
 	@Override
 	public int compareTo(final WeightedBalance o) {
 		return this.blockHeight.compareTo(o.blockHeight);
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		out.writeLong(this.blockHeight.getRaw());
+		out.writeLong(this.unvestedBalance);
+		out.writeLong(this.vestedBalance);
+		out.writeLong(this.balance.getNumMicroNem());
+		out.writeLong(this.amount.getNumMicroNem());
+	}
+
+	static WeightedBalance readCheckpoint(final DataInput in) throws IOException {
+		final BlockHeight height = new BlockHeight(in.readLong());
+		final long unvested = in.readLong();
+		final long vested = in.readLong();
+		final Amount balance = Amount.fromMicroNem(in.readLong());
+		final Amount amount = Amount.fromMicroNem(in.readLong());
+		return new WeightedBalance(amount, height, balance, unvested, vested);
 	}
 }

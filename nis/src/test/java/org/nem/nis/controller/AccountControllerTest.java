@@ -32,13 +32,13 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.fromNem(1000));
-		Mockito.when(context.unlockedAccounts.addUnlockedAccount(Mockito.any())).thenReturn(UnlockResult.SUCCESS);
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
 
 		// Act:
 		context.controller.accountUnlock(keyPair.getPrivateKey());
 
 		// Assert:
-		Mockito.verify(context.unlockedAccounts, Mockito.times(1)).addUnlockedAccount(Mockito.any());
+		Mockito.verify(context.unlockedAccounts, Mockito.times(1)).addUnlockedAccountFromClient(Mockito.any(), Mockito.eq(keyPair.getPrivateKey()));
 	}
 
 	@Test
@@ -47,7 +47,8 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.ZERO);
-		Mockito.when(context.unlockedAccounts.addUnlockedAccount(Mockito.any())).thenReturn(UnlockResult.FAILURE_UNKNOWN_ACCOUNT);
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any()))
+				.thenReturn(UnlockResult.FAILURE_UNKNOWN_ACCOUNT);
 
 		// Act:
 		ExceptionAssert.assertThrows(v -> context.controller.accountUnlock(keyPair.getPrivateKey()), IllegalArgumentException.class);
@@ -63,7 +64,7 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.fromNem(1000));
-		Mockito.when(context.unlockedAccounts.addUnlockedAccount(Mockito.any())).thenReturn(UnlockResult.SUCCESS);
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
 
 		// Act:
 		context.controller.accountUnlock(keyPair.getPrivateKey());

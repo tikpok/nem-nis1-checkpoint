@@ -1,8 +1,10 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import org.nem.core.model.*;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.core.utils.CircularStack;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * A collection of remote states associated with an account.
@@ -128,5 +130,26 @@ public class RemoteLinks implements ReadOnlyRemoteLinks {
 		final RemoteLinks copy = new RemoteLinks();
 		this.remoteLinks.shallowCopyTo(copy.remoteLinks);
 		return copy;
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.remoteLinks.size());
+		for (final RemoteLink link : this.remoteLinks) {
+			CheckpointData.writeAddress(out, link.getLinkedAddress());
+			out.writeLong(link.getEffectiveHeight().getRaw());
+			out.writeUTF(link.getMode().name());
+			out.writeUTF(link.getOwner().name());
+		}
+	}
+
+	static RemoteLinks readCheckpoint(final DataInput in) throws IOException {
+		final RemoteLinks links = new RemoteLinks();
+		final int count = CheckpointData.readCount(in);
+		CheckpointData.require(count <= REMOTE_LINKS_SIZE, "remote link history is too large");
+		for (int i = 0; i < count; ++i) {
+			links.addLink(new RemoteLink(CheckpointData.readAddress(in), new BlockHeight(in.readLong()),
+					CheckpointData.readEnum(in, ImportanceTransferMode.class), CheckpointData.readEnum(in, RemoteLink.Owner.class)));
+		}
+		return links;
 	}
 }

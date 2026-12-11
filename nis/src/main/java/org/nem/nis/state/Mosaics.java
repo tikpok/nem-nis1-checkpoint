@@ -1,11 +1,14 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 import org.nem.core.model.mosaic.*;
 import org.nem.core.model.namespace.NamespaceId;
 import org.nem.core.model.primitive.BlockHeight;
+import org.nem.core.model.primitive.Supply;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * A writable mosaics container.
@@ -204,4 +207,39 @@ public class Mosaics implements ReadOnlyMosaics {
 	}
 
 	// endregion
+
+	public void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.hashMap.size());
+		for (final MosaicEntryHistory history : this.hashMap.values()) {
+			out.writeInt(history.mosaicEntries.size());
+			for (final MosaicEntry entry : history.mosaicEntries) {
+				CheckpointData.writeDefinition(out, entry.getMosaicDefinition());
+				out.writeLong(entry.getSupply().getRaw());
+				MosaicBalances.writeCheckpoint(out, entry.getBalances());
+			}
+		}
+	}
+
+	public static Mosaics readCheckpoint(final DataInput in, final NamespaceId namespaceId, final BlockHeight forkHeight)
+			throws IOException {
+		final Mosaics result = new Mosaics(namespaceId, forkHeight);
+		final int groups = CheckpointData.readCount(in);
+		for (int i = 0; i < groups; ++i) {
+			final int count = CheckpointData.readCount(in);
+			CheckpointData.require(0 < count, "empty mosaic definition history");
+			final MosaicEntryHistory history = new MosaicEntryHistory();
+			MosaicId id = null;
+			for (int j = 0; j < count; ++j) {
+				final MosaicDefinition definition = CheckpointData.readDefinition(in);
+				if (null == id) {
+					id = definition.getId();
+					CheckpointData.require(namespaceId.equals(id.getNamespaceId()), "wrong mosaic namespace");
+				}
+				CheckpointData.require(id.equals(definition.getId()), "wrong mosaic history id");
+				history.push(new MosaicEntry(definition, Supply.fromValue(in.readLong()), MosaicBalances.readCheckpoint(in)));
+			}
+			CheckpointData.require(null == result.hashMap.put(id, history), "duplicate mosaic id");
+		}
+		return result;
+	}
 }

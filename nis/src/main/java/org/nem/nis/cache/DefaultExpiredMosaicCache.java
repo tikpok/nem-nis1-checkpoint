@@ -1,9 +1,11 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.*;
 import org.nem.core.model.mosaic.*;
 import org.nem.core.model.primitive.*;
 import org.nem.nis.cache.delta.*;
+import org.nem.nis.checkpoint.CheckpointData;
 import org.nem.nis.state.*;
 
 /**
@@ -130,4 +132,35 @@ public class DefaultExpiredMosaicCache implements ExpiredMosaicCache, DeepCopyab
 	}
 
 	// endregion
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		final var groups = this.map.readOnlyEntrySet();
+		CheckpointData.writeCount(out, groups.size());
+		for (final var entry : groups) {
+			out.writeLong(entry.getKey().getRaw());
+			final var expirations = entry.getValue().getAll();
+			CheckpointData.writeCount(out, expirations.size());
+			for (final ExpiredMosaicEntry expiration : expirations) {
+				CheckpointData.writeMosaicId(out, expiration.getMosaicId());
+				out.writeUTF(expiration.getExpiredMosaicType().name());
+				MosaicBalances.writeCheckpoint(out, expiration.getBalances());
+			}
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		final int groups = CheckpointData.readCount(in);
+		for (int i = 0; i < groups; ++i) {
+			final BlockHeight height = new BlockHeight(in.readLong());
+			CheckpointData.require(!this.map.containsKey(height), "duplicate mosaic expiration height");
+			final int count = CheckpointData.readCount(in);
+			final ExpiredMosaicBlockGroup group = new ExpiredMosaicBlockGroup();
+			for (int j = 0; j < count; ++j) {
+				final MosaicId id = CheckpointData.readMosaicId(in);
+				final ExpiredMosaicType type = CheckpointData.readEnum(in, ExpiredMosaicType.class);
+				group.addExpiredMosaic(new ExpiredMosaicEntry(id, MosaicBalances.readCheckpoint(in), type));
+			}
+			this.map.put(height, group);
+		}
+	}
 };

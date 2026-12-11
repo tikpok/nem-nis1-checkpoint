@@ -1,6 +1,18 @@
-# NIS client
+# NIS1 高速再起動
 
-This project contains [NEM Infrastructure Server](nis) and all its dependencies. It is the simplest way to quickly build and launch a [NEM node](https://nemproject.github.io/nem-docs).
+NEMのノードを使う方向けの改良版です。パソコンを再起動する前にノードを正常に止めると、処理の進み具合が保存されます。次に起動したときは続きから始められるため、待ち時間が短くなります。
+
+委任ハーベスト（ブロックの作成への参加をノードに任せる機能）も、登録済みで条件を満たしていれば、再起動後に自動で再開できます。どちらの機能も設定で有効にできます。
+
+公式 NIS1 `v0.6.102`（`8de7b16`）を基にしたフォークです。Linux、Java 11、組み込み H2 で検証しました。 [公式リリース](https://github.com/NemProject/nem/releases/tag/v0.6.102)
+
+- [設定と再起動の手順](docs/checkpoint-operations.md)
+- [実測結果とテストの実行方法](docs/checkpoint-verification.md)
+- [保存と復元の仕組み](docs/checkpoint-design.md)
+
+## NISについて
+
+This repository includes [NEM Infrastructure Server](nis) and its dependencies for running a [NEM node](https://nemproject.github.io/nem-docs).
 
 ## Package Organization
 
@@ -40,7 +52,7 @@ Optionally, check if the slower integration tests are passing by running:
 
 ```bash
 mvn failsafe:integration-test
-````
+```
 
 ## Running the package
 

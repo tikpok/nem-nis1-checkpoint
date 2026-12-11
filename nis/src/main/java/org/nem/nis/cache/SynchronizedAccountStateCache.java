@@ -1,5 +1,7 @@
 package org.nem.nis.cache;
 
+import java.io.*;
+
 /**
  * A synchronized AccountStateCache implementation.
  */
@@ -43,5 +45,21 @@ public class SynchronizedAccountStateCache extends BasicSynchronizedAccountState
 		synchronized (this.lock) {
 			return new SynchronizedAccountStateCache(this.accountStateCache.deepCopy());
 		}
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		synchronized (this.lock) {
+			this.accountStateCache.writeCheckpoint(out);
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		synchronized (this.lock) {
+			this.accountStateCache.readCheckpoint(in);
+		}
+	}
+
+	void trackCheckpointOrder() {
+		this.accountStateCache.trackCheckpointOrder();
 	}
 }

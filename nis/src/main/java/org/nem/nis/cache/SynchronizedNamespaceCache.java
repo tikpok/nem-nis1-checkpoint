@@ -1,5 +1,6 @@
 package org.nem.nis.cache;
 
+import java.io.*;
 import java.util.Collection;
 import org.nem.core.model.namespace.*;
 import org.nem.core.model.primitive.BlockHeight;
@@ -115,6 +116,18 @@ public class SynchronizedNamespaceCache implements ExtendedNamespaceCache<Synchr
 	public SynchronizedNamespaceCache deepCopy() {
 		synchronized (this.lock) {
 			return new SynchronizedNamespaceCache(this.cache.deepCopy());
+		}
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		synchronized (this.lock) {
+			this.cache.writeCheckpoint(out);
+		}
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		synchronized (this.lock) {
+			this.cache.readCheckpoint(in);
 		}
 	}
 }

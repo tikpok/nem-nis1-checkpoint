@@ -46,7 +46,7 @@ public class AccountController {
 	public void accountUnlock(@Valid @RequestBody final PrivateKey privateKey) {
 		final KeyPair keyPair = new KeyPair(privateKey);
 		final Account account = new Account(keyPair);
-		final UnlockResult result = this.unlockedAccounts.addUnlockedAccount(account);
+		final UnlockResult result = this.unlockedAccounts.addUnlockedAccountFromClient(account, privateKey);
 
 		if (UnlockResult.SUCCESS != result) {
 			throw new IllegalArgumentException(result.toString());

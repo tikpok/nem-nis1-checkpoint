@@ -50,6 +50,9 @@ public class HarvestAwareNetworkHostBootstrapper implements NetworkHostBootstrap
 
 		this.addHarvester(bootKey);
 		Arrays.stream(this.configuration.getAdditionalHarvesterPrivateKeys()).forEach(this::addHarvester);
+		if (null != this.configuration.getDelegatedHarvesterKeyFile()) {
+			this.unlockedAccounts.restoreDelegatedAccounts(this.configuration.getAllowedHarvesterAddresses());
+		}
 	}
 
 	private void addHarvester(final PrivateKey privateKey) {

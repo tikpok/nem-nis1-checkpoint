@@ -32,7 +32,9 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 	private final UnconfirmedTransactions unconfirmedTransactions;
 	private final NisConfiguration configuration;
 	private final ArrayList<BlockListener> listeners;
-	private BlockChainScore score;
+	private volatile BlockChainScore score;
+	private volatile boolean stopping;
+	private boolean chainUpdateFailed;
 
 	public BlockChainUpdater(final ReadOnlyNisCache nisCache, final BlockChainLastBlockLayer blockChainLastBlockLayer,
 			final BlockDao blockDao, final BlockChainContextFactory blockChainContextFactory,
@@ -60,6 +62,18 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 		this.score = this.score.add(new BlockChainScore(scorer.calculateBlockScore(parentBlock, block)));
 	}
 
+	public void restoreScore(final BlockChainScore score) {
+		this.score = score;
+	}
+
+	public void stopAcceptingUpdates() {
+		this.stopping = true;
+	}
+
+	public synchronized boolean canSaveCheckpoint() {
+		return !this.chainUpdateFailed && !this.blockChainLastBlockLayer.isLoading();
+	}
+
 	// endregion
 
 	// region updateChain
@@ -72,6 +86,9 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 	 * @return The result of the interaction.
 	 */
 	public NodeInteractionResult updateChain(final SyncConnectorPool connectorPool, final Node node) {
+		if (this.stopping) {
+			return NodeInteractionResult.NEUTRAL;
+		}
 		final DbBlock expectedLastBlock = this.blockChainLastBlockLayer.getLastDbBlock();
 		final BlockChainComparisonContext comparisonContext = this.createComparisonContext();
 		final SyncConnector connector = connectorPool.getSyncConnector(comparisonContext.accountCache());
@@ -93,6 +110,9 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 		}
 
 		synchronized (this) {
+			if (this.stopping) {
+				return NodeInteractionResult.NEUTRAL;
+			}
 			final BlockChainSyncContext context = this.createSyncContext();
 			final SyncConnector syncConnector = connectorPool.getSyncConnector(context.nisCache().getAccountCache());
 			final BlockHeight commonBlockHeight = new BlockHeight(result.getCommonBlockHeight());
@@ -155,6 +175,9 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 	 * @return The result of the interaction.
 	 */
 	public synchronized ValidationResult updateBlock(final Block receivedBlock) {
+		if (this.stopping) {
+			return ValidationResult.NEUTRAL;
+		}
 		final Hash blockHash = HashUtils.calculateHash(receivedBlock);
 		final Hash parentHash = receivedBlock.getPreviousBlockHash();
 
@@ -232,7 +255,13 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 			final boolean shouldPunishLowerPeerScore) {
 		final BlockChainUpdateContext updateContext = this.blockChainContextFactory.createUpdateContext(context, dbParentBlock, peerChain,
 				ourScore, hasOwnChain);
-		final UpdateChainResult updateResult = updateContext.update();
+		final UpdateChainResult updateResult;
+		try {
+			updateResult = updateContext.update();
+		} catch (final RuntimeException e) {
+			this.chainUpdateFailed = true;
+			throw e;
+		}
 
 		LOGGER.info(String.format("updateContext.update() result: %d, shouldPunishLowerPeerScore: %b",
 				updateResult.validationResult.getValue(), shouldPunishLowerPeerScore));

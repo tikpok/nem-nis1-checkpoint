@@ -1,11 +1,15 @@
 package org.nem.nis.cache;
 
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.nem.core.model.*;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.nis.cache.delta.*;
+import org.nem.nis.checkpoint.CheckpointData;
 import org.nem.nis.state.*;
 
 /**
@@ -13,7 +17,8 @@ import org.nem.nis.state.*;
  */
 public class DefaultAccountStateCache implements ExtendedAccountStateCache<DefaultAccountStateCache> {
 	private final MutableObjectAwareDeltaMap<Address, AccountState> addressToStateMap;
-	private boolean isCopy = false;
+	private final boolean isCopy;
+	private List<Address> checkpointOrder;
 
 	// the default behavior is to return a new (non-cached) AccountState so that validators can inspect
 	// account states of all other accounts in a transaction (even if the other accounts are unknown)
@@ -27,13 +32,14 @@ public class DefaultAccountStateCache implements ExtendedAccountStateCache<Defau
 	}
 
 	private DefaultAccountStateCache(final MutableObjectAwareDeltaMap<Address, AccountState> addressToStateMap) {
-		this(addressToStateMap, AccountState::new);
+		this(addressToStateMap, false);
 	}
 
 	private DefaultAccountStateCache(final MutableObjectAwareDeltaMap<Address, AccountState> addressToStateMap,
-			final Function<Address, AccountState> unknownAddressHandler) {
+			final boolean isCopy) {
 		this.addressToStateMap = addressToStateMap;
-		this.stateFinder = new StateFinder(this.addressToStateMap, unknownAddressHandler);
+		this.isCopy = isCopy;
+		this.stateFinder = new StateFinder(this.addressToStateMap, isCopy ? this::addState : AccountState::new);
 	}
 
 	@Override
@@ -65,6 +71,7 @@ public class DefaultAccountStateCache implements ExtendedAccountStateCache<Defau
 	@Override
 	public void removeFromCache(final Address address) {
 		this.addressToStateMap.remove(address);
+		this.checkpointOrder = null;
 	}
 
 	@Override
@@ -93,14 +100,16 @@ public class DefaultAccountStateCache implements ExtendedAccountStateCache<Defau
 		}
 
 		// note that this is not copying at all.
-		final MutableObjectAwareDeltaMap<Address, AccountState> rebasedDeltaMap = this.addressToStateMap.rebase();
-		final DefaultAccountStateCache copy = new DefaultAccountStateCache(rebasedDeltaMap, address -> {
-			final AccountState state = new AccountState(address);
-			rebasedDeltaMap.put(address, state);
-			return state;
-		});
-		copy.isCopy = true;
-		return copy;
+		return new DefaultAccountStateCache(this.addressToStateMap.rebase(), true);
+	}
+
+	private AccountState addState(final Address address) {
+		final AccountState state = new AccountState(address);
+		this.addressToStateMap.put(address, state);
+		if (null != this.checkpointOrder) {
+			this.checkpointOrder.add(address);
+		}
+		return state;
 	}
 
 	@Override
@@ -176,5 +185,44 @@ public class DefaultAccountStateCache implements ExtendedAccountStateCache<Defau
 
 			return !shouldUseRemote ? state : this.findStateByAddress(remoteLink.getLinkedAddress());
 		}
+	}
+
+	void trackCheckpointOrder() {
+		// POI assigns indexes in the account map's iteration order. Reinsert keys into an empty replay copy
+		// in their original insertion order to reproduce the map before the next importance calculation.
+		this.checkpointOrder = new ArrayList<>();
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.require(null != this.checkpointOrder && this.checkpointOrder.size() == this.size(),
+				"account insertion order is unavailable");
+		CheckpointData.writeCount(out, this.checkpointOrder.size());
+		for (final Address address : this.checkpointOrder) {
+			this.addressToStateMap.get(address).writeCheckpoint(out);
+		}
+		out.write(this.orderDigest());
+	}
+
+	void readCheckpoint(final DataInput in) throws IOException {
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			final AccountState state = AccountState.readCheckpoint(in);
+			final Address address = state.getAddress();
+			CheckpointData.require(!this.addressToStateMap.containsKey(address), "duplicate account state");
+			this.addressToStateMap.put(address, state);
+			this.checkpointOrder.add(address);
+		}
+		final byte[] actual = this.orderDigest();
+		CheckpointData.require(MessageDigest.isEqual(actual, CheckpointData.readBytes(in, actual.length)),
+				"account traversal order changed");
+	}
+
+	private byte[] orderDigest() {
+		final MessageDigest digest = CheckpointData.newDigest();
+		this.addressToStateMap.streamValues().forEach(state -> {
+			digest.update(state.getAddress().getEncoded().getBytes(StandardCharsets.US_ASCII));
+			digest.update((byte) 0);
+		});
+		return digest.digest();
 	}
 }

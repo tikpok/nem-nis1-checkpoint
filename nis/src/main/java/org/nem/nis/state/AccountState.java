@@ -1,8 +1,11 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import org.nem.core.model.Address;
+import org.nem.core.model.primitive.Amount;
 import org.nem.core.model.primitive.BlockHeight;
 import org.nem.nis.cache.delta.Copyable;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * Class containing extrinsic in-memory mutable account information.
@@ -127,5 +130,46 @@ public class AccountState implements ReadOnlyAccountState, Copyable<AccountState
 	public AccountState copy() {
 		return new AccountState(this.address, this.importance.copy(), this.historicalImportances.copy(), this.weightedBalances.copy(),
 				this.remoteLinks.copy(), this.multisigLinks.copy(), this.accountInfo.copy(), this.height);
+	}
+
+	public void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeAddress(out, this.address);
+		CheckpointData.writeOptionalHeight(out, this.height);
+		this.importance.writeCheckpoint(out);
+		this.historicalImportances.writeCheckpoint(out);
+		if (this.weightedBalances instanceof TimeBasedVestingWeightedBalances) {
+			out.writeByte(1);
+			((TimeBasedVestingWeightedBalances) this.weightedBalances).writeCheckpoint(out);
+		} else if (this.weightedBalances instanceof AlwaysVestedBalances) {
+			out.writeByte(2);
+			out.writeLong(this.weightedBalances.getVested(BlockHeight.ONE).getNumMicroNem());
+		} else {
+			throw new IOException("unsupported weighted balances");
+		}
+		this.remoteLinks.writeCheckpoint(out);
+		this.multisigLinks.writeCheckpoint(out);
+		this.accountInfo.writeCheckpoint(out);
+	}
+
+	public static AccountState readCheckpoint(final DataInput in) throws IOException {
+		final Address address = CheckpointData.readAddress(in);
+		final BlockHeight height = CheckpointData.readOptionalHeight(in);
+		final AccountImportance importance = AccountImportance.readCheckpoint(in);
+		final HistoricalImportances history = HistoricalImportances.readCheckpoint(in);
+		final WeightedBalances weights;
+		switch (in.readUnsignedByte()) {
+			case 1:
+				weights = TimeBasedVestingWeightedBalances.readCheckpoint(in);
+				break;
+			case 2:
+				weights = new AlwaysVestedBalances(Amount.fromMicroNem(in.readLong()));
+				break;
+			default:
+				throw new IOException("unsupported weighted balances");
+		}
+		CheckpointData.require(weights.getClass().equals(NemStateGlobals.createWeightedBalances().getClass()),
+				"unexpected weighted balances type");
+		return new AccountState(address, importance, history, weights, RemoteLinks.readCheckpoint(in), MultisigLinks.readCheckpoint(in),
+				AccountInfo.readCheckpoint(in), height);
 	}
 }

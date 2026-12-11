@@ -1,7 +1,9 @@
 package org.nem.nis.state;
 
+import java.io.*;
 import java.util.HashMap;
 import org.nem.core.model.primitive.BlockHeight;
+import org.nem.nis.checkpoint.CheckpointData;
 
 /**
  * Container for historical account importance information.
@@ -53,5 +55,23 @@ public class HistoricalImportances implements ReadOnlyHistoricalImportances {
 	 */
 	public void prune() {
 		this.importances.clear();
+	}
+
+	void writeCheckpoint(final DataOutput out) throws IOException {
+		CheckpointData.writeCount(out, this.importances.size());
+		for (final AccountImportance importance : this.importances.values()) {
+			importance.writeCheckpoint(out);
+		}
+	}
+
+	static HistoricalImportances readCheckpoint(final DataInput in) throws IOException {
+		final HistoricalImportances result = new HistoricalImportances();
+		final int count = CheckpointData.readCount(in);
+		for (int i = 0; i < count; ++i) {
+			final AccountImportance importance = AccountImportance.readCheckpoint(in);
+			CheckpointData.require(importance.isSet() && null == result.importances.put(importance.getHeight(), importance),
+					"invalid historical importance");
+		}
+		return result;
 	}
 }
