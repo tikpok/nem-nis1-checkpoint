@@ -96,18 +96,19 @@ public class MockBlockDao implements BlockDao {
 	}
 
 	@Override
-	public DbBlock findTip() {
+	public DbBlock findLastBlock() {
 		return this.blocks.stream().max(Comparator.comparingLong(DbBlock::getHeight)).orElse(null);
 	}
 
 	@Override
-	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache destination) {
+	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache mosaicIdCache) {
 		this.blocks.stream().filter(block -> 1 < block.getHeight() && block.getHeight() <= height.getRaw())
-				.sorted(Comparator.comparingLong(DbBlock::getHeight)).forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, destination));
+				.sorted(Comparator.comparingLong(DbBlock::getHeight))
+				.forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, mosaicIdCache));
 	}
 
 	@Override
-	public Map<String, PublicKey> loadCheckpointPublicKeys() {
+	public Map<String, PublicKey> getKnownPublicKeys() {
 		return Collections.emptyMap();
 	}
 
@@ -175,6 +176,13 @@ public class MockBlockDao implements BlockDao {
 	@Override
 	public List<DbBlock> getBlocksAfterAndUpdateCache(final BlockHeight height, final int limit) {
 		return this.getBlocksAfter(height, limit);
+	}
+
+	@Override
+	public List<DbBlock> getBlocksAfterAndUpdateCache(final BlockHeight height, final int limit, final MosaicIdCache mosaicIdCache) {
+		final List<DbBlock> dbBlocks = this.getBlocksAfter(height, limit);
+		dbBlocks.forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, mosaicIdCache));
+		return dbBlocks;
 	}
 
 	@Override

@@ -62,14 +62,27 @@ public class BlockChainUpdater implements BlockChainScoreManager {
 		this.score = this.score.add(new BlockChainScore(scorer.calculateBlockScore(parentBlock, block)));
 	}
 
+	/**
+	 * Sets the blockchain score to a score restored from a checkpoint.
+	 *
+	 * @param score The restored score.
+	 */
 	public void restoreScore(final BlockChainScore score) {
 		this.score = score;
 	}
 
+	/**
+	 * Stops accepting blocks from peers.
+	 */
 	public void stopAcceptingUpdates() {
 		this.stopping = true;
 	}
 
+	/**
+	 * Gets a value indicating whether or not the current state can be saved as a checkpoint.
+	 *
+	 * @return true if the blocks are loaded and no chain update has failed.
+	 */
 	public synchronized boolean canSaveCheckpoint() {
 		return !this.chainUpdateFailed && !this.blockChainLastBlockLayer.isLoading();
 	}

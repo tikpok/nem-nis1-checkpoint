@@ -12,7 +12,8 @@ import java.sql.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
+import java.util.stream.*;
+import org.hibernate.SessionFactory;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 import org.nem.core.crypto.*;
@@ -23,8 +24,10 @@ import org.nem.core.model.primitive.*;
 import org.nem.core.serialization.DeserializationContext;
 import org.nem.core.time.TimeInstant;
 import org.nem.nis.cache.*;
+import org.nem.nis.cache.DefaultNisCache.DefaultNisCacheCopy;
 import org.nem.nis.dao.*;
 import org.nem.nis.mappers.*;
+import org.nem.nis.state.ReadOnlyAccountState;
 import org.nem.nis.test.NisCacheFactory;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.hibernate4.HibernateTransactionManager;
@@ -79,13 +82,17 @@ public class CheckpointRestartITCase {
 
 		final List<Path> generations = generationFiles(checkpoint);
 		final byte[] deltaCheckpoint = Files.readAllBytes(generations.get(1));
-		Files.write(generations.get(1), new byte[]{0}, StandardOpenOption.APPEND);
+		Files.write(generations.get(1), new byte[]{
+				0
+		}, StandardOpenOption.APPEND);
 		final Run previous = this.runNode(node, httpPort, "previous", NUM_BLOCKS + 1, delegates, Stop.HTTP);
 		Assert.assertTrue(previous.log, previous.log.contains("restored height 1, executed " + NUM_BLOCKS + " blocks"));
 		Assert.assertEquals(restored.score, previous.score);
 
 		for (final Path path : generationFiles(checkpoint)) {
-			Files.write(path, new byte[]{0}, StandardOpenOption.APPEND);
+			Files.write(path, new byte[]{
+					0
+			}, StandardOpenOption.APPEND);
 		}
 		final Run fallback = this.runNode(node, httpPort, "full", NUM_BLOCKS + 1, delegates, Stop.HTTP);
 		Assert.assertTrue(fallback.log, fallback.log.contains("restored height 0, executed " + (NUM_BLOCKS + 1) + " blocks"));
@@ -103,8 +110,8 @@ public class CheckpointRestartITCase {
 		}
 		NetworkInfos.setDefault(NetworkInfos.getTestNetworkInfo());
 		try {
-			final var deltaCache = loadPublishedCache(deltaCheckpoint);
-			final var fullCache = loadPublishedCache(Files.readAllBytes(files.get(1)));
+			final NisCache deltaCache = loadPublishedCache(deltaCheckpoint);
+			final NisCache fullCache = loadPublishedCache(Files.readAllBytes(files.get(1)));
 			Assert.assertEquals(accountKeys(fullCache), accountKeys(deltaCache));
 			Assert.assertEquals(accountStateKeys(fullCache), accountStateKeys(deltaCache));
 		} finally {
@@ -140,7 +147,8 @@ public class CheckpointRestartITCase {
 		final byte[] key = new byte[32];
 		new SecureRandom().nextBytes(key);
 		Files.write(secret, key);
-		Files.writeString(node.resolve("config-user.properties"), "nis.harvesterStore.keyFile = " + secret + "\n", StandardOpenOption.APPEND);
+		Files.writeString(node.resolve("config-user.properties"), "nis.harvesterStore.keyFile = " + secret + "\n",
+				StandardOpenOption.APPEND);
 
 		final Run delta = this.runNode(node, httpPort, "five-delegates-delta", blocks + 1, delegates, Stop.HTTP, client -> {
 			for (final KeyPair remote : remotes.subList(2, remotes.size())) {
@@ -161,7 +169,7 @@ public class CheckpointRestartITCase {
 		this.runNode(node, httpPort, "four-delegates-after-lock", blocks + 1, remaining, Stop.HTTP,
 				client -> requestHarvester(client, httpPort, "lock", remotes.get(4).getPrivateKey()));
 		this.runNode(node, httpPort, "four-delegates-after-restart", blocks + 1, remaining, Stop.HTTP, client -> {
-			final var locked = send(client, httpPort, "/account/get?address=" + delegates.get(4), false);
+			final HttpResponse<String> locked = send(client, httpPort, "/account/get?address=" + delegates.get(4), false);
 			Assert.assertEquals(200, locked.statusCode());
 			Assert.assertTrue(locked.body().contains("\"status\":\"LOCKED\""));
 		});
@@ -173,12 +181,13 @@ public class CheckpointRestartITCase {
 
 	private static byte[] databaseDigest(final Path node) throws Exception {
 		final MessageDigest digest = MessageDigest.getInstance("SHA-256");
-		try (final Connection connection = DriverManager.getConnection("jdbc:h2:" + node.resolve("nis/data/nis5_testnet")
-				+ ";IFEXISTS=TRUE", "", ""); final Statement statement = connection.createStatement();
-				var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+		try (final Connection connection = DriverManager
+				.getConnection("jdbc:h2:" + node.resolve("nis/data/nis5_testnet") + ";IFEXISTS=TRUE", "", "");
+				final Statement statement = connection.createStatement();
+				final DataOutputStream out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
 			final List<String> tables = new ArrayList<>();
-			try (final ResultSet result = statement.executeQuery(
-					"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA='PUBLIC' ORDER BY TABLE_NAME")) {
+			try (final ResultSet result = statement
+					.executeQuery("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA='PUBLIC' ORDER BY TABLE_NAME")) {
 				while (result.next()) {
 					tables.add(result.getString(1));
 				}
@@ -190,7 +199,8 @@ public class CheckpointRestartITCase {
 					out.writeLong(result.getLong(1));
 				}
 			}
-			try (final ResultSet result = statement.executeQuery("SELECT height, blockHash, prevBlockHash, difficulty FROM blocks ORDER BY height")) {
+			try (final ResultSet result = statement
+					.executeQuery("SELECT height, blockHash, prevBlockHash, difficulty FROM blocks ORDER BY height")) {
 				while (result.next()) {
 					out.writeLong(result.getLong(1));
 					out.write(result.getBytes(2));
@@ -214,7 +224,7 @@ public class CheckpointRestartITCase {
 
 	private static Map<Address, PublicKey> accountStateKeys(final ReadOnlyNisCache cache) {
 		final Map<Address, PublicKey> keys = new TreeMap<>();
-		for (final var state : cache.getAccountStateCache().contents().asCollection()) {
+		for (final ReadOnlyAccountState state : cache.getAccountStateCache().contents().asCollection()) {
 			final Address address = state.getAddress();
 			keys.put(address, address.getPublicKey());
 		}
@@ -222,7 +232,7 @@ public class CheckpointRestartITCase {
 	}
 
 	private static NisCache loadPublishedCache(final byte[] data) throws IOException {
-		try (var in = new DataInputStream(new ByteArrayInputStream(data))) {
+		try (final DataInputStream in = new DataInputStream(new ByteArrayInputStream(data))) {
 			in.readInt();
 			in.readInt();
 			in.readUTF();
@@ -230,43 +240,46 @@ public class CheckpointRestartITCase {
 			in.readUTF();
 			in.readFully(new byte[32]);
 			new CheckpointHeader(in);
-			final var cache = ((DefaultNisCache) NisCacheFactory.createReal()).copyForCheckpoint();
+			final DefaultNisCacheCopy cache = ((DefaultNisCache) NisCacheFactory.createReal()).copyForCheckpoint();
 			cache.readCheckpoint(in);
 			return cache;
 		}
 	}
 
 	private void appendChain(final Path node, final List<KeyPair> remotes, final int blocks) throws Exception {
-		final DriverManagerDataSource source = new DriverManagerDataSource("jdbc:h2:" + node.resolve("nis/data/nis5_testnet")
-				+ ";IFEXISTS=TRUE", "", "");
+		final DriverManagerDataSource source = new DriverManagerDataSource(
+				"jdbc:h2:" + node.resolve("nis/data/nis5_testnet") + ";IFEXISTS=TRUE", "", "");
 		source.setDriverClassName("org.h2.Driver");
-		final var mosaicIds = new DefaultMosaicIdCache();
+		final DefaultMosaicIdCache mosaicIds = new DefaultMosaicIdCache();
 		final DefaultAccountCache accounts = new DefaultAccountCache();
-		final Block genesis = NemesisBlock.fromResource(NetworkInfos.getDefault().getNemesisBlockInfo(), new DeserializationContext(accounts));
+		final Block nemesisBlock = NemesisBlock.fromResource(NetworkInfos.getDefault().getNemesisBlockInfo(),
+				new DeserializationContext(accounts));
 		final Account owner = new Account(new KeyPair(PrivateKey.fromHexString(FUNDED_TEST_NET_KEY)));
 		final Account harvester = new Account(new KeyPair());
 		final List<Account> additionalOwners = remotes.stream().skip(1).map(remote -> new Account(new KeyPair()))
 				.collect(Collectors.toList());
-		final var sessions = SessionFactoryLoader.load(source);
+		final SessionFactory sessions = SessionFactoryLoader.load(source);
 		try {
 			final BlockDao dao = new BlockDaoImpl(sessions, address -> Collections.emptyList(), mosaicIds);
-			final var mapper = new NisModelToDbModelMapper(
-					new DefaultMapperFactory(mosaicIds).createModelToDbModelMapper(new AccountDaoLookupAdapter(new AccountDaoImpl(sessions))));
-			final var transaction = new TransactionTemplate(new HibernateTransactionManager(sessions));
-			Block parent = genesis;
+			final NisModelToDbModelMapper mapper = new NisModelToDbModelMapper(new DefaultMapperFactory(mosaicIds)
+					.createModelToDbModelMapper(new AccountDaoLookupAdapter(new AccountDaoImpl(sessions))));
+			final TransactionTemplate transaction = new TransactionTemplate(new HibernateTransactionManager(sessions));
+			Block parent = nemesisBlock;
 			for (int i = 1; i <= blocks; ++i) {
 				final Block block = new Block(harvester, parent, new TimeInstant(i * 60));
 				if (1 == i) {
-					final Transaction delegate = new ImportanceTransferTransaction(new TimeInstant(1), owner, ImportanceTransferMode.Activate,
-							new Account(Address.fromPublicKey(remotes.get(0).getPublicKey())));
+					final Transaction delegate = new ImportanceTransferTransaction(new TimeInstant(1), owner,
+							ImportanceTransferMode.Activate, new Account(Address.fromPublicKey(remotes.get(0).getPublicKey())));
 					addTransaction(block, delegate);
 					addTransaction(block, new ProvisionNamespaceTransaction(new TimeInstant(2), owner, harvester, Amount.ZERO,
 							new NamespaceIdPart(NAMESPACE.toString()), null));
 					final MosaicDefinition definition = new MosaicDefinition(owner, MOSAIC, new MosaicDescriptor("test mosaic"),
 							new DefaultMosaicProperties(new Properties()), null);
-					addTransaction(block, new MosaicDefinitionCreationTransaction(new TimeInstant(3), owner, definition, harvester, Amount.ZERO));
+					addTransaction(block,
+							new MosaicDefinitionCreationTransaction(new TimeInstant(3), owner, definition, harvester, Amount.ZERO));
 					for (final Account additionalOwner : additionalOwners) {
-						addTransaction(block, new TransferTransaction(new TimeInstant(4), owner, additionalOwner, Amount.fromNem(200_000), null));
+						addTransaction(block,
+								new TransferTransaction(new TimeInstant(4), owner, additionalOwner, Amount.fromNem(200_000), null));
 					}
 				} else if (2 == i) {
 					final TransferTransactionAttachment attachment = new TransferTransactionAttachment();
@@ -287,7 +300,7 @@ public class CheckpointRestartITCase {
 			}
 		} finally {
 			sessions.close();
-			try (var connection = source.getConnection(); var statement = connection.createStatement()) {
+			try (final Connection connection = source.getConnection(); final Statement statement = connection.createStatement()) {
 				statement.execute("SHUTDOWN");
 			}
 		}
@@ -303,31 +316,32 @@ public class CheckpointRestartITCase {
 	private void configure(final Path node, final int httpPort, final int websocketPort, final PrivateKey bootKey,
 			final List<PrivateKey> remotes, final boolean checkpoint) throws IOException {
 		final String remoteKeys = remotes.stream().map(PrivateKey::toString).collect(Collectors.joining("|"));
-		Files.writeString(node.resolve("config-user.properties"), String.join("\n", "nem.folder = " + node, "nem.network = testnet",
-				"nem.httpPort = " + httpPort, "nem.websocketPort = " + websocketPort, "nem.maxThreads = 32", "nis.ipDetectionMode = Disabled",
-				"nis.useNetworkTime = false", "nis.shouldAutoBoot = " + (null != bootKey || !remotes.isEmpty()),
-				null == bootKey ? "" : "nis.bootKey = " + bootKey, "nis.shouldAutoHarvestOnBoot = true", "nis.unlockedLimit = 5",
-				"nis.additionalHarvesterPrivateKeys = " + remoteKeys,
-				"nis.checkpoint.enabled = " + checkpoint, ""));
+		Files.writeString(node.resolve("config-user.properties"),
+				String.join("\n", "nem.folder = " + node, "nem.network = testnet", "nem.httpPort = " + httpPort,
+						"nem.websocketPort = " + websocketPort, "nem.maxThreads = 32", "nis.ipDetectionMode = Disabled",
+						"nis.useNetworkTime = false", "nis.shouldAutoBoot = " + (null != bootKey || !remotes.isEmpty()),
+						null == bootKey ? "" : "nis.bootKey = " + bootKey, "nis.shouldAutoHarvestOnBoot = true", "nis.unlockedLimit = 5",
+						"nis.additionalHarvesterPrivateKeys = " + remoteKeys, "nis.checkpoint.enabled = " + checkpoint, ""));
 	}
 
-	private Run runNode(final Path node, final int port, final String label, final int height, final List<String> delegates, final Stop stop)
-			throws Exception {
+	private Run runNode(final Path node, final int port, final String label, final int height, final List<String> delegates,
+			final Stop stop) throws Exception {
 		return this.runNode(node, port, label, height, delegates, stop, client -> {
 		});
 	}
 
-	private Run runNode(final Path node, final int port, final String label, final int height, final List<String> delegates, final Stop stop,
-			final NodeAction action)
-			throws Exception {
-		final String classPath = Arrays.stream(System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"))
-				.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))).filter(path -> !path.endsWith("test-classes"))
+	private Run runNode(final Path node, final int port, final String label, final int height, final List<String> delegates,
+			final Stop stop, final NodeAction action) throws Exception {
+		final String classPath = Arrays
+				.stream(System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"))
+						.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator)))
+				.filter(path -> !path.endsWith("test-classes"))
 				.collect(Collectors.joining(java.io.File.pathSeparator, node + java.io.File.pathSeparator, ""));
 		final Path log = node.resolve(label + ".log");
 		final long start = System.nanoTime();
 		final Process process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-Xmx512m",
-				"-Duser.home=" + node, "-cp", classPath, "org.nem.deploy.CommonStarter").directory(node.toFile())
-				.redirectErrorStream(true).redirectOutput(log.toFile()).start();
+				"-Duser.home=" + node, "-cp", classPath, "org.nem.deploy.CommonStarter").directory(node.toFile()).redirectErrorStream(true)
+						.redirectOutput(log.toFile()).start();
 		final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(500)).build();
 		try {
 			this.awaitResponse(client, process, log, port, "/chain/height", false, "\"height\":" + height);
@@ -337,9 +351,10 @@ public class CheckpointRestartITCase {
 					this.awaitResponse(client, process, log, port, "/account/get?address=" + delegate, false, "\"status\":\"UNLOCKED\"");
 				}
 				this.awaitResponse(client, process, log, port, "/account/unlocked/info", true, "\"num-unlocked\":" + delegates.size());
-				final HttpResponse<String> block = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/local/block/at"))
-						.header("Content-Type", "application/json").timeout(Duration.ofSeconds(3))
-						.POST(HttpRequest.BodyPublishers.ofString("{\"height\":3}")).build(), HttpResponse.BodyHandlers.ofString());
+				final HttpResponse<String> block = client.send(HttpRequest
+						.newBuilder(URI.create("http://127.0.0.1:" + port + "/local/block/at")).header("Content-Type", "application/json")
+						.timeout(Duration.ofSeconds(3)).POST(HttpRequest.BodyPublishers.ofString("{\"height\":3}")).build(),
+						HttpResponse.BodyHandlers.ofString());
 				Assert.assertEquals(block.body(), 200, block.statusCode());
 				Assert.assertTrue(block.body(), block.body().contains("\"name\":\"test\""));
 			}
@@ -356,7 +371,7 @@ public class CheckpointRestartITCase {
 				case FORCE:
 					process.destroyForcibly();
 					break;
-				default:
+				default :
 					Assert.assertEquals(200, send(client, port, "/shutdown", false).statusCode());
 					break;
 			}
@@ -376,7 +391,8 @@ public class CheckpointRestartITCase {
 		}
 	}
 
-	private static void requestHarvester(final HttpClient client, final int port, final String operation, final PrivateKey key) throws Exception {
+	private static void requestHarvester(final HttpClient client, final int port, final String operation, final PrivateKey key)
+			throws Exception {
 		final HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/account/" + operation))
 				.header("Content-Type", "application/json").timeout(Duration.ofSeconds(4))
 				.POST(HttpRequest.BodyPublishers.ofString("{\"value\":\"" + key + "\"}")).build();
@@ -386,7 +402,7 @@ public class CheckpointRestartITCase {
 
 	private static String peakRss(final Process process) {
 		final Path status = Path.of("/proc", Long.toString(process.pid()), "status");
-		try (var lines = Files.lines(status)) {
+		try (final Stream<String> lines = Files.lines(status)) {
 			return lines.filter(line -> line.startsWith("VmHWM:")).map(line -> line.substring(6).trim()).findFirst().orElse("unavailable");
 		} catch (IOException e) {
 			return "unavailable";
@@ -412,7 +428,8 @@ public class CheckpointRestartITCase {
 
 	private static HttpResponse<String> send(final HttpClient client, final int port, final String path, final boolean post)
 			throws IOException, InterruptedException {
-		final var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(2));
+		final HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+				.timeout(Duration.ofSeconds(2));
 		if (post) {
 			builder.POST(HttpRequest.BodyPublishers.noBody());
 		}
@@ -420,7 +437,7 @@ public class CheckpointRestartITCase {
 	}
 
 	private static List<Path> generationFiles(final Path directory) throws IOException {
-		try (var paths = Files.list(directory)) {
+		try (final Stream<Path> paths = Files.list(directory)) {
 			return paths.filter(path -> path.getFileName().toString().endsWith(".dat"))
 					.sorted(Comparator.comparing(path -> path.getFileName().toString().replaceFirst("^checkpoint-[0-9]+-", "")))
 					.collect(Collectors.toList());
@@ -428,7 +445,7 @@ public class CheckpointRestartITCase {
 	}
 
 	private static int freePort() throws IOException {
-		try (var socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+		try (final ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
 			return socket.getLocalPort();
 		}
 	}

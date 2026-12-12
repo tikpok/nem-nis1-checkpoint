@@ -404,11 +404,11 @@ public class DefaultNamespaceCache implements ExtendedNamespaceCache<DefaultName
 	// endregion
 
 	void writeCheckpoint(final DataOutput out) throws IOException {
-		final var histories = this.rootMap.readOnlyEntrySet();
+		final Set<Map.Entry<NamespaceId, RootNamespaceHistory>> histories = this.rootMap.readOnlyEntrySet();
 		CheckpointData.writeCount(out, histories.size());
-		for (final var entry : histories) {
+		for (final Map.Entry<NamespaceId, RootNamespaceHistory> entry : histories) {
 			out.writeUTF(entry.getKey().toString());
-			final var roots = entry.getValue().namespaces;
+			final List<RootNamespace> roots = entry.getValue().namespaces;
 			CheckpointData.writeCount(out, roots.size());
 			final Map<Mosaics, Integer> references = new IdentityHashMap<>();
 			for (final RootNamespace root : roots) {
@@ -443,7 +443,7 @@ public class DefaultNamespaceCache implements ExtendedNamespaceCache<DefaultName
 		for (int i = 0; i < histories; ++i) {
 			final NamespaceId id = new NamespaceId(in.readUTF());
 			CheckpointData.require(id.isRoot() && !this.rootMap.containsKey(id), "invalid root namespace");
-			final var history = new RootNamespaceHistory(this.mosaicRedefinitionForkHeight);
+			final RootNamespaceHistory history = new RootNamespaceHistory(this.mosaicRedefinitionForkHeight);
 			final int roots = CheckpointData.readCount(in);
 			CheckpointData.require(0 < roots, "empty root namespace history");
 			final List<Mosaics> references = new ArrayList<>();
@@ -452,7 +452,7 @@ public class DefaultNamespaceCache implements ExtendedNamespaceCache<DefaultName
 				final Namespace namespace = new Namespace(id, owner, new BlockHeight(in.readLong()));
 				final Mosaics mosaics = this.readMosaics(in, references, id);
 				final int count = CheckpointData.readCount(in);
-				final var children = new ArrayList<ChildNamespace>();
+				final List<ChildNamespace> children = new ArrayList<>();
 				for (int k = 0; k < count; ++k) {
 					final NamespaceId childId = new NamespaceId(in.readUTF());
 					CheckpointData.require(!childId.isRoot() && id.equals(childId.getRoot()), "invalid child namespace");

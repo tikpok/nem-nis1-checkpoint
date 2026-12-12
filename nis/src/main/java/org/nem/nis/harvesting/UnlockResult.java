@@ -29,6 +29,8 @@ public enum UnlockResult {
 	 */
 	FAILURE_SERVER_LIMIT,
 
-	/** The delegated registration could not be saved. */
+	/**
+	 * The account could not be unlocked because its delegated registration could not be saved.
+	 */
 	FAILURE_PERSISTENCE
 }

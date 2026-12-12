@@ -1,6 +1,6 @@
 package org.nem.nis.harvesting;
 
-import java.io.IOException;
+import java.io.*;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.*;
@@ -18,7 +18,9 @@ import org.nem.core.crypto.KeyPair;
 import org.nem.core.crypto.PrivateKey;
 import org.nem.core.model.Account;
 
-/** Local encrypted registrations received from delegated harvesters. */
+/**
+ * Local encrypted registrations received from delegated harvesters.
+ */
 public final class DelegatedHarvesterStore implements AutoCloseable {
 	private static final Logger LOGGER = Logger.getLogger(DelegatedHarvesterStore.class.getName());
 	private static final int MAGIC = 0x4e485331;
@@ -40,6 +42,13 @@ public final class DelegatedHarvesterStore implements AutoCloseable {
 	private SecretKeySpec key;
 	private boolean needsDirectorySync;
 
+	/**
+	 * Creates a new store and reads the existing registrations. The store is unavailable when the key or the registrations cannot be read.
+	 *
+	 * @param directory The directory containing the registrations.
+	 * @param keyFile The file containing the encryption key.
+	 * @param network The network name.
+	 */
 	public DelegatedHarvesterStore(final Path directory, final Path keyFile, final String network) {
 		this.directory = directory;
 		this.file = directory.resolve("delegates.dat");
@@ -50,8 +59,9 @@ public final class DelegatedHarvesterStore implements AutoCloseable {
 			require(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
 					&& DIRECTORY_PERMISSIONS.equals(Files.getPosixFilePermissions(directory, LinkOption.NOFOLLOW_LINKS)),
 					"harvester store directory must have mode 0700");
-			this.lockChannel = FileChannel.open(directory.resolve("delegates.lock"), Set.of(StandardOpenOption.CREATE,
-					StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS), PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS));
+			this.lockChannel = FileChannel.open(directory.resolve("delegates.lock"),
+					Set.of(StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+					PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS));
 			this.lock = this.lockChannel.tryLock();
 			require(null != this.lock, "harvester store is in use");
 			if (!Files.notExists(this.file, LinkOption.NOFOLLOW_LINKS)) {
@@ -100,7 +110,7 @@ public final class DelegatedHarvesterStore implements AutoCloseable {
 		require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
 				&& FILE_PERMISSIONS.equals(Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)),
 				"harvester store files must have mode 0600");
-		try (var input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+		try (final InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
 			final byte[] data = input.readNBytes(limit + 1);
 			require(data.length <= limit, "harvester store file is too large");
 			return data;
@@ -164,7 +174,7 @@ public final class DelegatedHarvesterStore implements AutoCloseable {
 		final Path temporary = Files.createTempFile(this.directory, ".delegates-", ".tmp",
 				PosixFilePermissions.asFileAttribute(FILE_PERMISSIONS));
 		try {
-			try (var data = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
+			try (final FileChannel data = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
 				while (output.hasRemaining()) {
 					data.write(output);
 				}
@@ -181,7 +191,7 @@ public final class DelegatedHarvesterStore implements AutoCloseable {
 
 	private void syncDirectory() throws IOException {
 		if (this.needsDirectorySync) {
-			try (var channel = FileChannel.open(this.directory, StandardOpenOption.READ)) {
+			try (final FileChannel channel = FileChannel.open(this.directory, StandardOpenOption.READ)) {
 				channel.force(true);
 				this.needsDirectorySync = false;
 			}

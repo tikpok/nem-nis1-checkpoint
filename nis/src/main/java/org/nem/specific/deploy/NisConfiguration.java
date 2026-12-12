@@ -294,24 +294,50 @@ public class NisConfiguration extends CommonConfiguration {
 		return this.delayBlockLoading;
 	}
 
+	/**
+	 * Gets a value indicating whether or not checkpoints are saved on shutdown and used on startup.
+	 *
+	 * @return true if checkpoints are enabled.
+	 */
 	public boolean isCheckpointEnabled() {
 		return this.checkpointEnabled;
 	}
 
+	/**
+	 * Gets the directory in which checkpoints are stored.
+	 *
+	 * @return The checkpoint directory.
+	 */
 	public Path getCheckpointDirectory() {
 		final Path home = Paths.get(this.getNemFolder());
-		return this.checkpointDirectory.isEmpty() ? home.resolve(Paths.get("nis", "data", "checkpoint", this.getNetworkName()))
+		return this.checkpointDirectory.isEmpty()
+				? home.resolve(Paths.get("nis", "data", "checkpoint", this.getNetworkName()))
 				: home.resolve(this.checkpointDirectory);
 	}
 
+	/**
+	 * Gets the number of checkpoint generations to keep. At least two generations are kept.
+	 *
+	 * @return The number of checkpoint generations to keep.
+	 */
 	public int getCheckpointKeepCount() {
 		return Math.max(2, this.checkpointKeepCount);
 	}
 
+	/**
+	 * Gets the file containing the key used to encrypt stored delegated harvesters.
+	 *
+	 * @return The key file or null if delegated harvesters are not stored.
+	 */
 	public Path getDelegatedHarvesterKeyFile() {
 		return this.delegatedHarvesterKeyFile.isEmpty() ? null : Paths.get(this.getNemFolder()).resolve(this.delegatedHarvesterKeyFile);
 	}
 
+	/**
+	 * Gets the directory in which delegated harvesters are stored.
+	 *
+	 * @return The delegated harvester directory.
+	 */
 	public Path getDelegatedHarvesterDirectory() {
 		return Paths.get(this.getNemFolder(), "nis", "data", "harvester-keys", this.getNetworkName());
 	}

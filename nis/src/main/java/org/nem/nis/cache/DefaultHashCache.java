@@ -174,7 +174,7 @@ public class DefaultHashCache implements HashCache, CopyableCache<DefaultHashCac
 
 	void writeCheckpoint(final DataOutput out) throws IOException {
 		CheckpointData.writeCount(out, this.map.size());
-		for (final var entry : this.map.entrySet()) {
+		for (final Map.Entry<Hash, HashMetaData> entry : this.map.entrySet()) {
 			out.write(entry.getKey().getRaw());
 			out.writeLong(entry.getValue().getHeight().getRaw());
 			out.writeInt(entry.getValue().getTimeStamp().getRawTime());
