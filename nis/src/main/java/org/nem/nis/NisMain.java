@@ -37,8 +37,8 @@ public class NisMain {
 	private final NisConfiguration nisConfiguration;
 	private final NisModelToDbModelMapper mapper;
 	private final BlockAnalyzer blockAnalyzer;
-	private final CheckpointManager checkpoint;
-	private volatile CompletableFuture<?> startup;
+	private final CheckpointManager checkpointManager;
+	private volatile CompletableFuture<?> startupFuture;
 	private final Consumer<Integer> exitHandler;
 	private final boolean[] exitHandlerCalled = new boolean[]{
 			false
@@ -53,14 +53,14 @@ public class NisMain {
 
 	public NisMain(final BlockDao blockDao, final ReadOnlyNisCache nisCache, final NetworkHostBootstrapper networkHost,
 			final NisModelToDbModelMapper mapper, final NisConfiguration nisConfiguration, final BlockAnalyzer blockAnalyzer,
-			final Consumer<Integer> exitHandler, final CheckpointManager checkpoint) {
+			final Consumer<Integer> exitHandler, final CheckpointManager checkpointManager) {
 		this.blockDao = blockDao;
 		this.nisCache = nisCache;
 		this.networkHost = networkHost;
 		this.mapper = mapper;
 		this.nisConfiguration = nisConfiguration;
 		this.blockAnalyzer = blockAnalyzer;
-		this.checkpoint = checkpoint;
+		this.checkpointManager = checkpointManager;
 		this.exitHandler = i -> {
 			if (this.exitHandlerCalled[0]) {
 				return;
@@ -73,9 +73,10 @@ public class NisMain {
 
 	private void analyzeBlocks() {
 		final EnumSet<ObserverOption> options = this.buildOptions(this.nisConfiguration);
-		if (null != this.checkpoint && (this.checkpoint.load(options, this.nemesisBlockHash) || this.isStopping())) {
+		if (null != this.checkpointManager && (this.checkpointManager.analyze(options, this.nemesisBlockHash) || this.isStopping())) {
 			return;
 		}
+
 		final NisCache nisCache = this.nisCache.copy();
 		if (!this.blockAnalyzer.analyze(nisCache, options)) {
 			this.exitHandler.accept(-1);
@@ -86,17 +87,21 @@ public class NisMain {
 	}
 
 	private boolean isStopping() {
-		return null != this.checkpoint && this.checkpoint.isStopping();
+		return null != this.checkpointManager && this.checkpointManager.isStopping();
 	}
 
+	/**
+	 * Waits for the startup to finish and prepares a checkpoint at the last block.
+	 */
 	public void prepareCheckpointShutdown() {
-		final CompletableFuture<?> future = this.startup;
+		final CompletableFuture<?> future = this.startupFuture;
 		if (null == future) {
 			return;
 		}
+
 		try {
 			future.get(30, TimeUnit.SECONDS);
-			this.checkpoint.prepareShutdown();
+			this.checkpointManager.prepareShutdown();
 		} catch (final InterruptedException e) {
 			Thread.currentThread().interrupt();
 		} catch (final ExecutionException | TimeoutException e) {
@@ -149,7 +154,7 @@ public class NisMain {
 			}
 			return null;
 		});
-		this.startup = future;
+		this.startupFuture = future;
 
 		if (!this.nisConfiguration.delayBlockLoading()) {
 			future.join();

@@ -145,31 +145,34 @@ public class BlockDaoImpl implements BlockDao {
 
 	@Override
 	@Transactional(readOnly = true)
-	public DbBlock findTip() {
-		final List<Long> heights = HibernateUtils.listAndCast(this.getCurrentSession()
-				.createQuery("select b.height from DbBlock b order by b.height desc").setMaxResults(1));
+	public DbBlock findLastBlock() {
+		final List<Long> heights = HibernateUtils.listAndCast(
+				this.getCurrentSession().createQuery("select b.height from DbBlock b order by b.height desc").setMaxResults(1));
 		return heights.isEmpty() ? null : this.findByHeight(new BlockHeight(heights.get(0)));
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache destination) {
-		final Query query = this.getCurrentSession().createSQLQuery("SELECT d.namespaceId, d.name, d.id "
-				+ "FROM mosaicDefinitionCreationTransactions t JOIN mosaicDefinitions d ON d.id=t.mosaicDefinitionId "
-				+ "JOIN blocks b ON b.id=t.blockId LEFT JOIN multisigTransactions m ON m.mosaicDefinitionCreationId=t.id "
-				+ "WHERE b.height BETWEEN 2 AND :height AND (t.senderProof IS NOT NULL OR m.id IS NOT NULL) "
-				+ "ORDER BY b.height, CASE WHEN m.id IS NULL THEN 0 ELSE 1 END, COALESCE(m.id, t.id)");
+	public void loadMosaicIdsThrough(final BlockHeight height, final MosaicIdCache mosaicIdCache) {
+		final Query query = this.getCurrentSession()
+				.createSQLQuery("SELECT d.namespaceId, d.name, d.id "
+						+ "FROM mosaicDefinitionCreationTransactions t JOIN mosaicDefinitions d ON d.id=t.mosaicDefinitionId "
+						+ "JOIN blocks b ON b.id=t.blockId LEFT JOIN multisigTransactions m ON m.mosaicDefinitionCreationId=t.id "
+						+ "WHERE b.height BETWEEN 2 AND :height AND (t.senderProof IS NOT NULL OR m.id IS NOT NULL) "
+						+ "ORDER BY b.height, CASE WHEN m.id IS NULL THEN 0 ELSE 1 END, COALESCE(m.id, t.id)");
 		query.setParameter("height", height.getRaw());
 		final List<Object[]> rows = HibernateUtils.listAndCast(query);
 		for (final Object[] row : rows) {
-			destination.add(new MosaicId(new NamespaceId((String) row[0]), (String) row[1]), new DbMosaicId(((Number) row[2]).longValue()));
+			mosaicIdCache.add(new MosaicId(new NamespaceId((String) row[0]), (String) row[1]),
+					new DbMosaicId(((Number) row[2]).longValue()));
 		}
 	}
 
 	@Override
 	@Transactional(readOnly = true)
-	public Map<String, PublicKey> loadCheckpointPublicKeys() {
-		final Query query = this.getCurrentSession().createQuery("select a.printableKey, a.publicKey from DbAccount a where a.publicKey is not null");
+	public Map<String, PublicKey> getKnownPublicKeys() {
+		final Query query = this.getCurrentSession()
+				.createQuery("select a.printableKey, a.publicKey from DbAccount a where a.publicKey is not null");
 		final List<Object[]> rows = HibernateUtils.listAndCast(query);
 		final Map<String, PublicKey> keys = new HashMap<>();
 		for (final Object[] row : rows) {
@@ -270,6 +273,14 @@ public class BlockDaoImpl implements BlockDao {
 	public Collection<DbBlock> getBlocksAfterAndUpdateCache(final BlockHeight height, final int limit) {
 		final Collection<DbBlock> dbBlocks = this.getBlocksAfter(height, limit);
 		dbBlocks.forEach(this::addToMosaicIdsCache);
+		return dbBlocks;
+	}
+
+	@Override
+	@Transactional
+	public Collection<DbBlock> getBlocksAfterAndUpdateCache(final BlockHeight height, final int limit, final MosaicIdCache mosaicIdCache) {
+		final Collection<DbBlock> dbBlocks = this.getBlocksAfter(height, limit);
+		dbBlocks.forEach(block -> addToMosaicIdsCache(block, mosaicIdCache));
 		return dbBlocks;
 	}
 
@@ -455,10 +466,16 @@ public class BlockDaoImpl implements BlockDao {
 		addToMosaicIdsCache(block, this.mosaicIdCache);
 	}
 
-	public static void addToMosaicIdsCache(final DbBlock block, final MosaicIdCache destination) {
+	/**
+	 * Adds the mosaic ids created in the specified block to the specified mosaic id cache.
+	 *
+	 * @param block The block.
+	 * @param mosaicIdCache The mosaic id cache to update.
+	 */
+	public static void addToMosaicIdsCache(final DbBlock block, final MosaicIdCache mosaicIdCache) {
 		// make copies of DbMosaicId because hibernate might have issues if the original objects are modified
 		getDbMosaicDefinitionCreationTransactions(block).stream().map(DbMosaicDefinitionCreationTransaction::getMosaicDefinition)
-				.forEach(m -> destination.add(createMosaicId(m), new DbMosaicId(m.getId())));
+				.forEach(m -> mosaicIdCache.add(createMosaicId(m), new DbMosaicId(m.getId())));
 	}
 
 	private static List<DbMosaicDefinitionCreationTransaction> getDbMosaicDefinitionCreationTransactions(final DbBlock block) {

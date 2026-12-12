@@ -84,8 +84,8 @@ public class PeerNetworkScheduler implements AutoCloseable {
 	 * @param useNetworkTime true if network time should be used.
 	 * @param enableAutoIpDetection true if auto IP detection should be enabled.
 	 */
-	public synchronized void addTasks(final PeerNetwork network, final PeerNetworkBroadcastBuffer networkBroadcastBuffer, final boolean useNetworkTime,
-			final boolean enableAutoIpDetection) {
+	public synchronized void addTasks(final PeerNetwork network, final PeerNetworkBroadcastBuffer networkBroadcastBuffer,
+			final boolean useNetworkTime, final boolean enableAutoIpDetection) {
 		if (this.stopped) {
 			return;
 		}

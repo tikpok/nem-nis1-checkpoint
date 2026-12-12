@@ -1,6 +1,7 @@
 package org.nem.nis;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.logging.Logger;
 import org.nem.core.crypto.Hash;
@@ -12,7 +13,6 @@ import org.nem.core.time.TimeInstant;
 import org.nem.nis.cache.*;
 import org.nem.nis.chain.BlockExecutor;
 import org.nem.nis.dao.BlockDao;
-import org.nem.nis.dao.BlockDaoImpl;
 import org.nem.nis.dbmodel.DbBlock;
 import org.nem.nis.mappers.*;
 import org.nem.nis.secret.*;
@@ -134,6 +134,12 @@ public class BlockAnalyzer {
 		return true;
 	}
 
+	/**
+	 * Recalculates the importances of all accounts at the specified height.
+	 *
+	 * @param nisCache The cache.
+	 * @param height The height.
+	 */
 	public void recalculateImportancesAtHeight(final NisCache nisCache, final BlockHeight height) {
 		final BlockTransactionObserver recalculateObserver = new RecalculateImportancesObserver(nisCache);
 		recalculateObserver.notify(new BalanceAdjustmentNotification(NotificationType.BlockHarvest,
@@ -141,70 +147,89 @@ public class BlockAnalyzer {
 				new BlockNotificationContext(height, TimeInstant.ZERO, NotificationTrigger.Execute));
 	}
 
-	/** Replays committed DB blocks using local score, tip and mosaic index state. */
-	public ReplayResult replay(final NisCache cache, final EnumSet<ObserverOption> options, final DbBlock anchor,
-			final BlockChainScore initialScore, final DbBlock tip, final MosaicIdCache mosaicIds, final BooleanSupplier cancelled) {
-		final DbBlock genesis = this.blockDao.findByHeight(BlockHeight.ONE);
-		if (null == genesis || !this.nemesisBlockInfo.getGenerationHash().equals(genesis.getGenerationHash())) {
+	/**
+	 * Replays the blocks in the database after the checkpoint block up to and including the last block.
+	 *
+	 * @param nisCache The cache containing the state at the checkpoint block.
+	 * @param options The observer options.
+	 * @param checkpointBlock The block at which the cache state was saved or null to replay from the nemesis block.
+	 * @param checkpointScore The blockchain score at the checkpoint block.
+	 * @param lastBlock The last block to replay.
+	 * @param mosaicIdCache The mosaic id cache to update with the replayed blocks.
+	 * @param isCancelled Supplies true when the replay should be cancelled.
+	 * @return The result of the replay.
+	 */
+	public ReplayResult replay(final NisCache nisCache, final EnumSet<ObserverOption> options, final DbBlock checkpointBlock,
+			final BlockChainScore checkpointScore, final DbBlock lastBlock, final MosaicIdCache mosaicIdCache,
+			final BooleanSupplier isCancelled) {
+		final DbBlock nemesisDbBlock = this.blockDao.findByHeight(BlockHeight.ONE);
+		if (null == nemesisDbBlock || !this.nemesisBlockInfo.getGenerationHash().equals(nemesisDbBlock.getGenerationHash())) {
 			throw new IllegalStateException("nemesis generation hash mismatch");
 		}
-		final Block nemesis = null == anchor ? this.loadNemesisBlock(cache) : this.loadNemesisBlock();
-		if (!genesis.getBlockHash().equals(HashUtils.calculateHash(nemesis))) {
+
+		final Block nemesisBlock = null == checkpointBlock ? this.loadNemesisBlock(nisCache) : this.loadNemesisBlock();
+		if (!nemesisDbBlock.getBlockHash().equals(HashUtils.calculateHash(nemesisBlock))) {
 			throw new IllegalStateException("nemesis block hash mismatch");
 		}
 
-		final BlockExecutor executor = new BlockExecutor(cache);
+		final BlockExecutor executor = new BlockExecutor(nisCache);
 		final BlockTransactionObserver observer = new BlockTransactionObserverFactory(options, this.estimatedBlocksPerYear,
-				this.forkConfiguration).createExecuteCommitObserver(cache);
-		final NisDbModelToModelMapper mapper = new NisMapperFactory(new DefaultMapperFactory(mosaicIds))
-				.createDbModelToModelNisMapper(cache.getAccountCache());
-		final BlockScorer scorer = new BlockScorer(cache.getAccountStateCache());
-		DbBlock lastBlock = null == anchor ? genesis : anchor;
-		BlockChainScore score = initialScore;
-		Block parent = null;
-		if (null == anchor) {
-			parent = mapper.map(genesis);
-			executor.execute(parent, observer);
-		} else if (lastBlock.getHeight() < tip.getHeight()) {
-			parent = mapper.map(lastBlock);
+				this.forkConfiguration).createExecuteCommitObserver(nisCache);
+		final NisDbModelToModelMapper mapper = new NisMapperFactory(new DefaultMapperFactory(mosaicIdCache))
+				.createDbModelToModelNisMapper(nisCache.getAccountCache());
+		final BlockScorer scorer = new BlockScorer(nisCache.getAccountStateCache());
+		DbBlock dbBlock = null == checkpointBlock ? nemesisDbBlock : checkpointBlock;
+		BlockChainScore score = checkpointScore;
+		Block parentBlock = null;
+		if (null == checkpointBlock) {
+			parentBlock = mapper.map(nemesisDbBlock);
+			executor.execute(parentBlock, observer);
+		} else if (dbBlock.getHeight() < lastBlock.getHeight()) {
+			parentBlock = mapper.map(dbBlock);
 		}
 
-		while (lastBlock.getHeight() < tip.getHeight()) {
-			if (cancelled.getAsBoolean()) {
-				throw new java.util.concurrent.CancellationException("checkpoint replay cancelled");
+		while (dbBlock.getHeight() < lastBlock.getHeight()) {
+			if (isCancelled.getAsBoolean()) {
+				throw new CancellationException("checkpoint replay cancelled");
 			}
-			final long height = lastBlock.getHeight();
-			final long batchRemaining = NUM_BLOCKS_TO_PULL_AT_ONCE - ((height - 1) % NUM_BLOCKS_TO_PULL_AT_ONCE);
-			final int limit = (int) Math.min(batchRemaining, tip.getHeight() - height);
-			final Collection<DbBlock> batch = this.blockDao.getBlocksAfter(new BlockHeight(height), limit);
-			if (batch.size() != limit) {
+
+			final long height = dbBlock.getHeight();
+			final long numBlocksLeftInBatch = NUM_BLOCKS_TO_PULL_AT_ONCE - ((height - 1) % NUM_BLOCKS_TO_PULL_AT_ONCE);
+			final int limit = (int) Math.min(numBlocksLeftInBatch, lastBlock.getHeight() - height);
+			final Collection<DbBlock> dbBlocks = this.blockDao.getBlocksAfterAndUpdateCache(new BlockHeight(height), limit, mosaicIdCache);
+			if (dbBlocks.size() != limit) {
 				throw new IllegalStateException("incomplete block batch after " + height);
 			}
-			batch.forEach(block -> BlockDaoImpl.addToMosaicIdsCache(block, mosaicIds));
-			for (final DbBlock dbBlock : batch) {
-				if (dbBlock.getHeight() != lastBlock.getHeight() + 1 || !dbBlock.getPrevBlockHash().equals(lastBlock.getBlockHash())) {
-					throw new IllegalStateException("discontinuous chain at " + dbBlock.getHeight());
+
+			for (final DbBlock nextDbBlock : dbBlocks) {
+				if (nextDbBlock.getHeight() != dbBlock.getHeight() + 1 || !nextDbBlock.getPrevBlockHash().equals(dbBlock.getBlockHash())) {
+					throw new IllegalStateException("discontinuous chain at " + nextDbBlock.getHeight());
 				}
-				final Block block = mapper.map(dbBlock);
-				score = score.add(new BlockChainScore(scorer.calculateBlockScore(parent, block)));
+
+				final Block block = mapper.map(nextDbBlock);
+				score = score.add(new BlockChainScore(scorer.calculateBlockScore(parentBlock, block)));
 				executor.execute(block, observer);
-				parent = block;
-				lastBlock = dbBlock;
+				parentBlock = block;
+				dbBlock = nextDbBlock;
 			}
 		}
 
-		if (!lastBlock.getHeight().equals(tip.getHeight()) || !lastBlock.getBlockHash().equals(tip.getBlockHash())) {
-			throw new IllegalStateException("DB tip changed during replay");
+		if (!dbBlock.getHeight().equals(lastBlock.getHeight()) || !dbBlock.getBlockHash().equals(lastBlock.getBlockHash())) {
+			throw new IllegalStateException("last block changed during replay");
 		}
-		return new ReplayResult(lastBlock, score);
+
+		return new ReplayResult(dbBlock, score);
 	}
 
+	/**
+	 * The result of a replay.
+	 */
 	public static final class ReplayResult {
-		public final DbBlock tip;
+		public final DbBlock lastBlock;
 		public final BlockChainScore score;
 
-		private ReplayResult(final DbBlock tip, final BlockChainScore score) {
-			this.tip = tip;
+		private ReplayResult(final DbBlock lastBlock, final BlockChainScore score) {
+			this.lastBlock = lastBlock;
 			this.score = score;
 		}
 	}

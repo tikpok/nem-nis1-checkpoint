@@ -72,14 +72,22 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 		return this.unlock(account, null);
 	}
 
-	public synchronized UnlockResult addUnlockedAccountFromClient(final Account account, final PrivateKey key) {
-		final boolean shouldPersist = null != this.store && this.accountLookup.isKnownAddress(account.getAddress())
+	/**
+	 * Unlocks the specified account for harvesting. When the account is an active remote harvester, its private key is also stored so that
+	 * the account can be unlocked again after a restart.
+	 *
+	 * @param account The account.
+	 * @param privateKey The private key of the account.
+	 * @return The unlocking result.
+	 */
+	public synchronized UnlockResult addUnlockedAccountAndStoreKey(final Account account, final PrivateKey privateKey) {
+		final boolean shouldStore = null != this.store && this.accountLookup.isKnownAddress(account.getAddress())
 				&& this.hasRemoteActivation(account);
-		return this.unlock(account, shouldPersist ? key : null);
+		return this.unlock(account, shouldStore ? privateKey : null);
 	}
 
-	private UnlockResult unlock(final Account account, final PrivateKey key) {
-		if (this.unlocked.size() >= this.maxUnlockedAccounts && (null == key || !this.unlocked.contains(account))) {
+	private UnlockResult unlock(final Account account, final PrivateKey privateKey) {
+		if (this.unlocked.size() >= this.maxUnlockedAccounts && (null == privateKey || !this.unlocked.contains(account))) {
 			return UnlockResult.FAILURE_SERVER_LIMIT;
 		}
 
@@ -90,14 +98,15 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 		final BlockHeight currentHeight = this.blockChainLastBlockLayer.getLastBlockHeight();
 		final UnlockResult result = checkAccount(account, currentHeight);
 		if (UnlockResult.SUCCESS == result) {
-			if (null != key) {
+			if (null != privateKey) {
 				try {
-					this.store.put(account, key);
+					this.store.put(account, privateKey);
 				} catch (final IOException e) {
 					LOGGER.warning("could not save delegated harvester registration");
 					return UnlockResult.FAILURE_PERSISTENCE;
 				}
 			}
+
 			this.unlocked.add(account);
 		}
 
@@ -109,10 +118,30 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 		return links.isRemoteHarvester() && ImportanceTransferMode.Activate == links.getCurrent().getMode();
 	}
 
+	/**
+	 * Unlocks the stored delegated accounts that are eligible for harvesting and enables later restores.
+	 *
+	 * @param allowedAddresses The addresses allowed to harvest or an empty array if all addresses are allowed.
+	 */
 	public synchronized void restoreDelegatedAccounts(final Address[] allowedAddresses) {
 		if (null != this.store && this.store.isAvailable()) {
 			this.allowedForRestore = new HashSet<>(Arrays.asList(allowedAddresses));
 			this.restoreAt(this.blockChainLastBlockLayer.getLastBlockHeight());
+		}
+	}
+
+	/**
+	 * Unlocks the stored delegated accounts that became eligible for harvesting since the last restore. This has no effect until
+	 * restoreDelegatedAccounts(Address[]) has been called.
+	 */
+	public synchronized void restoreDelegatedAccounts() {
+		if (null == this.allowedForRestore) {
+			return;
+		}
+
+		final BlockHeight height = this.blockChainLastBlockLayer.getLastBlockHeight();
+		if (!height.equals(this.lastRestoreHeight)) {
+			this.restoreAt(height);
 		}
 	}
 
@@ -123,7 +152,8 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 			if (!this.accountLookup.isKnownAddress(address)) {
 				continue;
 			}
-			final var status = this.accountStateCache.findStateByAddress(address).getRemoteLinks().getRemoteStatus(height);
+
+			final RemoteStatus status = this.accountStateCache.findStateByAddress(address).getRemoteLinks().getRemoteStatus(height);
 			if (RemoteStatus.REMOTE_INACTIVE == status) {
 				try {
 					this.store.remove(account);
@@ -140,24 +170,33 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 	}
 
 	/**
-	 * Removes the specified account from the list of active harvesting accounts.
+	 * Removes the specified account from the list of active harvesting accounts. The account stops harvesting even when its stored
+	 * delegated registration cannot be removed.
 	 *
 	 * @param account The account.
 	 */
 	public synchronized void removeUnlockedAccount(final Account account) {
-		if (null != this.store) {
-			try {
-				if (this.store.isAvailable()) {
-					this.store.remove(account);
-				} else if (this.hasRemoteActivation(account)) {
-					throw new IOException("harvester store is unavailable");
-				}
-			} catch (final IOException e) {
-				throw new IllegalStateException("could not remove delegated harvester registration", e);
-			}
-		}
 		if (this.accountLookup.isKnownAddress(account.getAddress())) {
 			this.unlocked.remove(account);
+		}
+
+		if (null != this.store) {
+			this.removeStoredAccount(account);
+		}
+	}
+
+	private void removeStoredAccount(final Account account) {
+		// harvesting is already stopped, so a failure here only affects the restore after a restart
+		try {
+			if (this.store.isAvailable()) {
+				this.store.remove(account);
+			} else if (this.hasRemoteActivation(account)) {
+				throw new IOException("harvester store is unavailable");
+			}
+		} catch (final IOException e) {
+			LOGGER.warning(String.format(
+					"could not remove delegated harvester registration for %s: %s; it can be restored after a restart until delegates.dat is removed",
+					account.getAddress(), e.getMessage()));
 		}
 	}
 
@@ -181,12 +220,6 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 		final Set<Account> accountsToRemove = this.unlocked.stream()
 				.filter(account -> UnlockResult.SUCCESS != this.checkAccount(account, height)).collect(Collectors.toSet());
 		this.unlocked.removeAll(accountsToRemove);
-		if (null != this.allowedForRestore) {
-			final BlockHeight appliedHeight = this.blockChainLastBlockLayer.getLastBlockHeight();
-			if (!appliedHeight.equals(this.lastRestoreHeight)) {
-				this.restoreAt(appliedHeight);
-			}
-		}
 	}
 
 	/**

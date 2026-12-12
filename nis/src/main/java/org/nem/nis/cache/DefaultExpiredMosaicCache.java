@@ -134,11 +134,11 @@ public class DefaultExpiredMosaicCache implements ExpiredMosaicCache, DeepCopyab
 	// endregion
 
 	void writeCheckpoint(final DataOutput out) throws IOException {
-		final var groups = this.map.readOnlyEntrySet();
+		final Set<Map.Entry<BlockHeight, ExpiredMosaicBlockGroup>> groups = this.map.readOnlyEntrySet();
 		CheckpointData.writeCount(out, groups.size());
-		for (final var entry : groups) {
+		for (final Map.Entry<BlockHeight, ExpiredMosaicBlockGroup> entry : groups) {
 			out.writeLong(entry.getKey().getRaw());
-			final var expirations = entry.getValue().getAll();
+			final Collection<ExpiredMosaicEntry> expirations = entry.getValue().getAll();
 			CheckpointData.writeCount(out, expirations.size());
 			for (final ExpiredMosaicEntry expiration : expirations) {
 				CheckpointData.writeMosaicId(out, expiration.getMosaicId());
