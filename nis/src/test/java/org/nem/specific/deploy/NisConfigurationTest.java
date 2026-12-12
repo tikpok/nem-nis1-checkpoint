@@ -209,6 +209,37 @@ public class NisConfigurationTest {
 
 	// endregion
 
+	// region checkpoint
+
+	@Test
+	public void checkpointKeepCountCannotBeLessThanTwo() {
+		for (final String keepCount : Arrays.asList("1", "0", "-1")) {
+			// Arrange:
+			final Properties properties = getCommonProperties();
+			properties.setProperty("nis.checkpoint.keepCount", keepCount);
+
+			// Act:
+			ExceptionAssert.assertThrows(v -> new NisConfiguration(properties), IllegalArgumentException.class);
+		}
+	}
+
+	@Test
+	public void checkpointKeepCountOfAtLeastTwoIsUsedAsIs() {
+		for (final int keepCount : Arrays.asList(2, 3)) {
+			// Arrange:
+			final Properties properties = getCommonProperties();
+			properties.setProperty("nis.checkpoint.keepCount", String.valueOf(keepCount));
+
+			// Act:
+			final NisConfiguration config = new NisConfiguration(properties);
+
+			// Assert:
+			MatcherAssert.assertThat(config.getCheckpointKeepCount(), IsEqual.equalTo(keepCount));
+		}
+	}
+
+	// endregion
+
 	// region node features
 
 	@Test

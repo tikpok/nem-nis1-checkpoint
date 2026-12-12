@@ -1,23 +1,31 @@
 package org.nem.nis.harvesting;
 
+import java.io.IOException;
+import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.SecureRandom;
 import java.util.*;
 import java.util.stream.*;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.core.IsEqual;
 import org.junit.*;
+import org.junit.rules.TemporaryFolder;
 import org.mockito.Mockito;
 import org.nem.core.crypto.*;
-import org.nem.core.model.Account;
+import org.nem.core.model.*;
 import org.nem.core.model.primitive.*;
 import org.nem.core.serialization.AccountLookup;
 import org.nem.core.test.*;
 import org.nem.nis.cache.AccountStateCache;
 import org.nem.nis.service.BlockChainLastBlockLayer;
-import org.nem.nis.state.AccountState;
+import org.nem.nis.state.*;
 
 public class UnlockedAccountsTest {
 	private static final int MAX_UNLOCKED_ACCOUNTS = 3;
 	private static final BlockHeight DEFAULT_HEIGHT = new BlockHeight(17);
+
+	@Rule
+	public final TemporaryFolder temporary = new TemporaryFolder();
 
 	// region addUnlockedAccount
 
@@ -131,6 +139,51 @@ public class UnlockedAccountsTest {
 		// Assert:
 		context.assertAccountIsLocked(account);
 		MatcherAssert.assertThat(context.unlockedAccounts.size(), IsEqual.equalTo(0));
+	}
+
+	@Test
+	public void canLockDelegatedAccountWhenStoreIsUnavailable() throws IOException {
+		// Arrange:
+		final Path root = this.temporary.getRoot().toPath();
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(root.resolve("registrations"), root.resolve("missing-key"),
+				"testnet")) {
+			final TestContext context = new TestContext(store);
+			final Account account = context.createDelegatedAccount(new KeyPair());
+			context.unlockedAccounts.addUnlockedAccount(account);
+
+			// Act:
+			context.unlockedAccounts.removeUnlockedAccount(account);
+
+			// Assert:
+			MatcherAssert.assertThat(store.isAvailable(), IsEqual.equalTo(false));
+			context.assertAccountIsLocked(account);
+		}
+	}
+
+	@Test
+	public void canLockDelegatedAccountWhenStoredRegistrationCannotBeRemoved() throws IOException {
+		// Arrange:
+		final Path root = this.temporary.getRoot().toPath();
+		final Path directory = root.resolve("registrations");
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, createKey(root.resolve("key")), "testnet")) {
+			final TestContext context = new TestContext(store);
+			final KeyPair keyPair = new KeyPair();
+			final Account account = context.createDelegatedAccount(keyPair);
+			context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, keyPair.getPrivateKey());
+			MatcherAssert.assertThat(store.accounts(), IsEqual.equalTo(Collections.singletonList(account)));
+			Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-x------"));
+
+			// Act:
+			try {
+				context.unlockedAccounts.removeUnlockedAccount(account);
+			} finally {
+				Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+			}
+
+			// Assert:
+			context.assertAccountIsLocked(account);
+			MatcherAssert.assertThat(store.accounts(), IsEqual.equalTo(Collections.singletonList(account)));
+		}
 	}
 
 	// endregion
@@ -310,13 +363,40 @@ public class UnlockedAccountsTest {
 
 	// endregion
 
+	private static Path createKey(final Path key) throws IOException {
+		final byte[] bytes = new byte[32];
+		new SecureRandom().nextBytes(bytes);
+		Files.createFile(key, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+		return Files.write(key, bytes);
+	}
+
 	private static class TestContext {
 		private final AccountLookup accountLookup = Mockito.mock(AccountLookup.class);
 		private final AccountStateCache accountStateCache = Mockito.mock(AccountStateCache.class);
 		private final BlockChainLastBlockLayer lastBlockLayer = Mockito.mock(BlockChainLastBlockLayer.class);
 		private final CanHarvestPredicate canHarvestPredicate = Mockito.mock(CanHarvestPredicate.class);
-		private final UnlockedAccounts unlockedAccounts = new UnlockedAccounts(this.accountLookup, this.accountStateCache,
-				this.lastBlockLayer, this.canHarvestPredicate, MAX_UNLOCKED_ACCOUNTS);
+		private final UnlockedAccounts unlockedAccounts;
+
+		public TestContext() {
+			this(null);
+		}
+
+		public TestContext(final DelegatedHarvesterStore store) {
+			this.unlockedAccounts = new UnlockedAccounts(this.accountLookup, this.accountStateCache, this.lastBlockLayer,
+					this.canHarvestPredicate, MAX_UNLOCKED_ACCOUNTS, store);
+		}
+
+		private Account createDelegatedAccount(final KeyPair keyPair) {
+			final Account account = new Account(keyPair);
+			this.setKnownAddress(account, true);
+			this.setCanHarvestAtHeight(account, DEFAULT_HEIGHT, true);
+
+			final AccountState accountState = new AccountState(account.getAddress());
+			accountState.getRemoteLinks().addLink(new RemoteLink(Utils.generateRandomAddress(), BlockHeight.ONE,
+					ImportanceTransferMode.Activate, RemoteLink.Owner.RemoteHarvester));
+			Mockito.when(this.accountStateCache.findStateByAddress(account.getAddress())).thenReturn(accountState);
+			return account;
+		}
 
 		private void setKnownAddress(final Account account, final boolean isKnown) {
 			Mockito.when(this.accountLookup.isKnownAddress(account.getAddress())).thenReturn(isKnown);

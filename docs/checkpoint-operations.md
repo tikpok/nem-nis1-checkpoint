@@ -81,7 +81,7 @@ nis.checkpoint.keepCount = 2
 # nis.checkpoint.directory = /path/to/private/checkpoints
 ```
 
-保存先の既定は `nem.folder` 配下の `nis/data/checkpoint/<network>`。上書きする場合は、NIS を実行するユーザーが所有するネットワーク別のディレクトリを用意する。保存先に必要な条件は、`0700` のディレクトリ、`0600` のファイル、および同じファイルシステム内での原子的リネーム。相対パスは `nem.folder` を基準に解決する。正式ファイルは `checkpoint-<height>-<generation>.dat` で、既定で2世代を保持する。
+保存先の既定は `nem.folder` 配下の `nis/data/checkpoint/<network>`。上書きする場合は、NIS を実行するユーザーが所有するネットワーク別のディレクトリを用意する。保存先に必要な条件は、`0700` のディレクトリ、`0600` のファイル、および同じファイルシステム内での原子的リネーム。相対パスは `nem.folder` を基準に解決する。正式ファイルは `checkpoint-<height>-<generation>.dat` で、既定で2世代を保持する。新しい世代が使えない場合に起動時の世代へ戻れるよう、`nis.checkpoint.keepCount` は2以上とし、2未満を指定すると NIS は起動時にエラーで停止する。
 
 ## 停止と再起動の確認
 
@@ -108,7 +108,7 @@ nis.shouldAutoHarvestOnBoot = true
 
 ### ウォレットから開始した委任の暗号化保持
 
-`nis.harvesterStore.keyFile` を指定すると、ウォレットの **Start Delegated Harvesting** で受け取った委任用リモート鍵を、NIS が暗号化して保存する。既存の委任リンクが有効な場合、移行後に各所有者が一度 Start する。以後は再起動時に、委任が有効で登録上限とハーベスト資格を満たすアカウントが自動復帰する。保存対象の委任を Stop すると、暗号化ファイルからもその登録が消える。
+`nis.harvesterStore.keyFile` を指定すると、ウォレットの **Start Delegated Harvesting** で受け取った委任用リモート鍵を、NIS が暗号化して保存する。既存の委任リンクが有効な場合、移行後に各所有者が一度 Start する。以後は再起動時に、委任が有効で登録上限とハーベスト資格を満たすアカウントが自動復帰する。保存対象の委任を Stop すると、暗号化ファイルからもその登録が消える。暗号化ファイルを利用できない場合や削除に失敗した場合も、ハーベストは停止する。
 
 32バイトのAES鍵ファイルをモード `0600` で作成し、NISの実行ユーザーが読める場所へ置く。Dockerでは、暗号化した登録ファイルと別のホストパスから鍵ファイルを読み取り専用でマウントできる。
 
@@ -127,6 +127,7 @@ nis.harvesterStore.keyFile = /run/nis-secrets/harvester-store.key
 | `checkpoint ... rejected` | ハッシュ、チェックサム、フォーク設定、バージョンなどの照合に失敗した候補を示す。NIS は前の世代を試し、有効な世代が揃わなければ Nemesis から起動する。 |
 | 突然の電源断や強制終了 | `.tmp` は起動候補に含まれない。残っている正式世代から再開する。起動状態を確認した後、すべての NIS が停止している状態で、専用ディレクトリに残った `.checkpoint-*.tmp` を整理できる。 |
 | 保存先で権限・空き容量不足 | 保護された書き込み可能なローカル領域に保存先を設定する。次回の正常停止で再生成できる。 |
+| `could not remove delegated harvester registration` | Stop したアカウントのハーベストは停止済み。暗号化ファイルに登録が残っているため、鍵ファイルが使える状態で再起動すると復帰する。NIS 停止後に `delegates.dat` を削除し、継続する委任を各所有者が再度 Start する。 |
 | 改修前の NIS に戻す | `nis.checkpoint.enabled=false` を設定して従来起動を確認したうえで、旧ビルドに戻す。H2 DB は通常どおり利用できる。チェックポイントを破棄する場合は NIS 停止後に専用ディレクトリ内の `.dat` を整理する。 |
 
 Dockerで適用する場合は、チェックポイントと暗号化した登録の保存先を永続マウントに置く。停止シグナルがJavaプロセスへ届き、保存完了までの猶予が十分あることを、テスト用DBで確認する。

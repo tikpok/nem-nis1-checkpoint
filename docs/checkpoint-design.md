@@ -37,6 +37,6 @@
 
 チェーン上の委任リンクはアカウント状態として復元する。NISでハーベストを開始済みのアカウントは、起動設定の鍵と暗号化したローカル登録から再登録する。 [委任リンク](../nis/src/main/java/org/nem/nis/state/RemoteLinks.java) · [起動時の自動登録](../nis/src/main/java/org/nem/nis/boot/HarvestAwareNetworkHostBootstrapper.java)
 
-`nis.harvesterStore.keyFile` を指定すると、ウォレットが開始操作で送った委任用リモート鍵を AES-GCM で暗号化し、チェックポイントと別のファイルへ保存する。ネットワーク別に管理し、ファイルを使える場合に、委任リンク、ハーベスト資格、登録上限を確認して復帰させる。Stopした登録は、暗号化した保存一覧からも削除する。 [暗号化保存](../nis/src/main/java/org/nem/nis/harvesting/DelegatedHarvesterStore.java) · [復帰の条件](../nis/src/main/java/org/nem/nis/harvesting/UnlockedAccounts.java)
+`nis.harvesterStore.keyFile` を指定すると、ウォレットが開始操作で送った委任用リモート鍵を AES-GCM で暗号化し、チェックポイントと別のファイルへ保存する。ネットワーク別に管理し、ファイルを使える場合に、委任リンク、ハーベスト資格、登録上限を確認して復帰させる。Stopした登録は、暗号化した保存一覧からも削除する。保存一覧を更新できなくても、ハーベストの停止を優先する。 [暗号化保存](../nis/src/main/java/org/nem/nis/harvesting/DelegatedHarvesterStore.java) · [復帰の条件](../nis/src/main/java/org/nem/nis/harvesting/UnlockedAccounts.java)
 
 [設定と再起動の手順](checkpoint-operations.md) · [テストと実測値](checkpoint-verification.md)

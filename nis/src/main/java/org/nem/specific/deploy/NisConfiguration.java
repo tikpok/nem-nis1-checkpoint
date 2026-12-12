@@ -94,6 +94,12 @@ public class NisConfiguration extends CommonConfiguration {
 		this.checkpointEnabled = properties.getOptionalBoolean("nis.checkpoint.enabled", false);
 		this.checkpointDirectory = properties.getOptionalString("nis.checkpoint.directory", "");
 		this.checkpointKeepCount = properties.getOptionalInteger("nis.checkpoint.keepCount", 2);
+		if (this.checkpointKeepCount < 2) {
+			// the generation used at startup is kept as a fallback in addition to the newly saved one
+			throw new IllegalArgumentException(
+					String.format("nis.checkpoint.keepCount must be at least 2 but was %d", this.checkpointKeepCount));
+		}
+
 		this.delegatedHarvesterKeyFile = properties.getOptionalString("nis.harvesterStore.keyFile", "");
 
 		this.blockChainConfiguration = parseBlockChainConfiguration(properties);
@@ -316,12 +322,13 @@ public class NisConfiguration extends CommonConfiguration {
 	}
 
 	/**
-	 * Gets the number of checkpoint generations to keep. At least two generations are kept.
+	 * Gets the number of checkpoint generations to keep. This is at least two so that the generation used at startup remains available when
+	 * a newly saved generation cannot be used.
 	 *
 	 * @return The number of checkpoint generations to keep.
 	 */
 	public int getCheckpointKeepCount() {
-		return Math.max(2, this.checkpointKeepCount);
+		return this.checkpointKeepCount;
 	}
 
 	/**
