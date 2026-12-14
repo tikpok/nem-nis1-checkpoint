@@ -164,7 +164,7 @@ public class AccountState implements ReadOnlyAccountState, Copyable<AccountState
 			case 2:
 				weights = new AlwaysVestedBalances(Amount.fromMicroNem(in.readLong()));
 				break;
-			default:
+			default :
 				throw new IOException("unsupported weighted balances");
 		}
 		CheckpointData.require(weights.getClass().equals(NemStateGlobals.createWeightedBalances().getClass()),

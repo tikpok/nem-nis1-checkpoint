@@ -35,8 +35,7 @@ public class DefaultAccountStateCache implements ExtendedAccountStateCache<Defau
 		this(addressToStateMap, false);
 	}
 
-	private DefaultAccountStateCache(final MutableObjectAwareDeltaMap<Address, AccountState> addressToStateMap,
-			final boolean isCopy) {
+	private DefaultAccountStateCache(final MutableObjectAwareDeltaMap<Address, AccountState> addressToStateMap, final boolean isCopy) {
 		this.addressToStateMap = addressToStateMap;
 		this.isCopy = isCopy;
 		this.stateFinder = new StateFinder(this.addressToStateMap, isCopy ? this::addState : AccountState::new);

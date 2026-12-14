@@ -41,6 +41,7 @@ public class Harvester {
 	public Block harvestBlock() {
 		final TimeInstant blockTime = this.timeProvider.getCurrentTime();
 		this.unlockedAccounts.prune(this.blockChainLastBlockLayer.getLastBlockHeight().next());
+		this.unlockedAccounts.restoreDelegatedAccounts();
 		if (this.blockChainLastBlockLayer.isLoading() || this.unlockedAccounts.size() == 0) {
 			return null;
 		}

@@ -48,16 +48,17 @@ public class CheckpointStoreTest {
 		state.getImportanceInfo().setLastPageRank(0.75);
 		state.getImportanceInfo().addOutlink(new AccountLink(RENEWAL_HEIGHT, Amount.fromNem(7), remote));
 		state.getHistoricalImportances().addHistoricalImportance(new AccountImportance(BlockHeight.ONE, 0.125, 0.75));
-		state.getRemoteLinks().addLink(new RemoteLink(remote, RENEWAL_HEIGHT, ImportanceTransferMode.Activate, RemoteLink.Owner.HarvestingRemotely));
+		state.getRemoteLinks()
+				.addLink(new RemoteLink(remote, RENEWAL_HEIGHT, ImportanceTransferMode.Activate, RemoteLink.Owner.HarvestingRemotely));
 		state.getMultisigLinks().addCosignatory(remote);
 		state.getMultisigLinks().incrementMinCosignatoriesBy(1);
 
 		final NamespaceCache namespaces = source.getNamespaceCache();
 		namespaces.add(new Namespace(NAMESPACE, owner, BlockHeight.ONE));
-		final var mosaic = namespaces.get(NAMESPACE).getMosaics().add(
-				new MosaicDefinition(owner, MOSAIC, new MosaicDescriptor("checkpoint test"), new DefaultMosaicProperties(new Properties()), null));
+		final MosaicEntry mosaic = namespaces.get(NAMESPACE).getMosaics().add(new MosaicDefinition(owner, MOSAIC,
+				new MosaicDescriptor("checkpoint test"), new DefaultMosaicProperties(new Properties()), null));
 		namespaces.add(new Namespace(NAMESPACE, owner, RENEWAL_HEIGHT));
-		final var historical = new MosaicBalances();
+		final MosaicBalances historical = new MosaicBalances();
 		historical.incrementBalance(address, Quantity.fromValue(9));
 		source.getExpiredMosaicCache().addExpiration(HEIGHT, MOSAIC, historical, ExpiredMosaicType.Expired);
 		source.getTransactionHashCache().put(new HashMetaDataPair(Hash.ZERO, new HashMetaData(RENEWAL_HEIGHT, new TimeInstant(1000))));
@@ -87,7 +88,8 @@ public class CheckpointStoreTest {
 		Assert.assertEquals(state.getWeightedBalances().getUnvested(HEIGHT), actual.getWeightedBalances().getUnvested(HEIGHT));
 		Assert.assertEquals(0.125, actual.getHistoricalImportances().getHistoricalImportance(BlockHeight.ONE), 0);
 		Assert.assertEquals(0.75, actual.getImportanceInfo().getLastPageRank(), 0);
-		Assert.assertEquals(remote, actual.getImportanceInfo().getOutlinksIterator(BlockHeight.ONE, HEIGHT).next().getOtherAccountAddress());
+		Assert.assertEquals(remote,
+				actual.getImportanceInfo().getOutlinksIterator(BlockHeight.ONE, HEIGHT).next().getOtherAccountAddress());
 		Assert.assertEquals(state.getRemoteLinks().getCurrent(), actual.getRemoteLinks().getCurrent());
 		Assert.assertEquals(1, actual.getMultisigLinks().minCosignatories());
 		Assert.assertTrue(actual.getMultisigLinks().getCosignatories().contains(remote));
@@ -96,7 +98,7 @@ public class CheckpointStoreTest {
 				restored.getExpiredMosaicCache().findExpirationsAtHeight(HEIGHT).iterator().next().getBalances().getBalance(address));
 
 		final NamespaceCache restoredNamespaces = restored.getNamespaceCache();
-		final var current = restoredNamespaces.get(NAMESPACE).getMosaics().get(MOSAIC);
+		final MosaicEntry current = restoredNamespaces.get(NAMESPACE).getMosaics().get(MOSAIC);
 		Assert.assertEquals(mosaic.getSupply(), current.getSupply());
 		current.increaseSupply(Supply.fromValue(5));
 		restoredNamespaces.remove(NAMESPACE);
@@ -111,7 +113,9 @@ public class CheckpointStoreTest {
 		final Path first = store.candidates().get(0);
 		store.publish(store.prepare(header(), source), HEIGHT.getRaw(), first);
 		final Path second = store.candidates().get(0);
-		Files.write(second, new byte[]{1}, StandardOpenOption.APPEND);
+		Files.write(second, new byte[]{
+				1
+		}, StandardOpenOption.APPEND);
 		Assert.assertThrows(IOException.class, () -> read(store, second));
 		Assert.assertThrows(IOException.class, () -> read(this.store("other settings"), first));
 		Assert.assertEquals(HEIGHT.getRaw(), read(store, first).height);

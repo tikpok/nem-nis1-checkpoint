@@ -149,15 +149,31 @@ public class CommonStarter {
 		}
 	}
 
-	/** Installs an ordered shutdown before opening an application-managed database. */
+	/**
+	 * Installs an ordered shutdown before opening an application-managed database.
+	 *
+	 * @param close The action that closes the database.
+	 */
 	public void manageDatabaseShutdown(final Runnable close) {
 		this.closeDatabase = close;
 	}
 
+	/**
+	 * Gets a value indicating whether or not the database is closed by the ordered shutdown.
+	 *
+	 * @return true if the database is closed by the ordered shutdown.
+	 */
 	public boolean hasManagedShutdown() {
 		return null != this.closeDatabase;
 	}
 
+	/**
+	 * Sets the actions that are run by the ordered shutdown.
+	 *
+	 * @param quiesce The action run before the servers are stopped.
+	 * @param prepare The action run after the servers are stopped and before the application context is closed.
+	 * @param finish The action run after the database is closed. It is passed true if the database closed cleanly.
+	 */
 	public void setShutdownActions(final Runnable quiesce, final Runnable prepare, final Consumer<Boolean> finish) {
 		this.shutdownActions = new ShutdownActions(quiesce, prepare, finish);
 	}

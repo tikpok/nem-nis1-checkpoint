@@ -32,13 +32,14 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.fromNem(1000));
-		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountAndStoreKey(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
 
 		// Act:
 		context.controller.accountUnlock(keyPair.getPrivateKey());
 
 		// Assert:
-		Mockito.verify(context.unlockedAccounts, Mockito.times(1)).addUnlockedAccountFromClient(Mockito.any(), Mockito.eq(keyPair.getPrivateKey()));
+		Mockito.verify(context.unlockedAccounts, Mockito.times(1)).addUnlockedAccountAndStoreKey(Mockito.any(),
+				Mockito.eq(keyPair.getPrivateKey()));
 	}
 
 	@Test
@@ -47,7 +48,7 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.ZERO);
-		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any()))
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountAndStoreKey(Mockito.any(), Mockito.any()))
 				.thenReturn(UnlockResult.FAILURE_UNKNOWN_ACCOUNT);
 
 		// Act:
@@ -64,7 +65,7 @@ public class AccountControllerTest {
 		final KeyPair keyPair = new KeyPair();
 		final Account account = new Account(keyPair);
 		final TestContext context = createContextAroundAccount(account, Amount.fromNem(1000));
-		Mockito.when(context.unlockedAccounts.addUnlockedAccountFromClient(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
+		Mockito.when(context.unlockedAccounts.addUnlockedAccountAndStoreKey(Mockito.any(), Mockito.any())).thenReturn(UnlockResult.SUCCESS);
 
 		// Act:
 		context.controller.accountUnlock(keyPair.getPrivateKey());

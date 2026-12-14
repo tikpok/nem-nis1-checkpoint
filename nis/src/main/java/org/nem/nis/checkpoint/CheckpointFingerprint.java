@@ -1,12 +1,12 @@
 package org.nem.nis.checkpoint;
 
-import java.io.IOException;
+import java.io.*;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
-import java.util.stream.Collectors;
+import java.util.stream.*;
 import org.nem.core.model.*;
 import org.nem.core.node.NodeFeature;
 import org.nem.deploy.CommonStarter;
@@ -15,6 +15,9 @@ import org.nem.nis.secret.ObserverOption;
 import org.nem.peer.PeerNetwork;
 import org.nem.specific.deploy.NisConfiguration;
 
+/**
+ * Calculates a fingerprint of the configuration and build that a checkpoint depends on.
+ */
 final class CheckpointFingerprint {
 	private CheckpointFingerprint() {
 	}
@@ -55,7 +58,7 @@ final class CheckpointFingerprint {
 			updateFile(digest, source);
 			return;
 		}
-		try (var paths = Files.walk(source)) {
+		try (final Stream<Path> paths = Files.walk(source)) {
 			final List<Path> classes = paths.filter(path -> path.toString().endsWith(".class")).sorted().collect(Collectors.toList());
 			for (final Path path : classes) {
 				digest.update(source.relativize(path).toString().getBytes(StandardCharsets.UTF_8));
@@ -65,7 +68,7 @@ final class CheckpointFingerprint {
 	}
 
 	private static void updateFile(final MessageDigest digest, final Path path) throws IOException {
-		try (var in = Files.newInputStream(path)) {
+		try (final InputStream in = Files.newInputStream(path)) {
 			final byte[] buffer = new byte[8192];
 			int count;
 			while ((count = in.read(buffer)) != -1) {

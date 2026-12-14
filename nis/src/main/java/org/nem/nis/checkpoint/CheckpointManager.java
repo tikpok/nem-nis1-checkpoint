@@ -21,50 +21,73 @@ import org.nem.nis.service.BlockChainLastBlockLayer;
 import org.nem.nis.sync.BlockChainUpdater;
 import org.nem.specific.deploy.NisConfiguration;
 
-/** Coordinates a canonical startup replay and stores its state before the final importance calculation. */
+/**
+ * Coordinates a canonical startup replay and stores its state before the final importance calculation.
+ */
 public final class CheckpointManager {
 	private static final Logger LOGGER = Logger.getLogger(CheckpointManager.class.getName());
-	private final BlockDao dao;
-	private final BlockAnalyzer analyzer;
-	private final BlockChainUpdater updater;
-	private final BlockChainLastBlockLayer lastBlock;
-	private final DefaultNisCache liveCache;
-	private final SynchronizedMosaicIdCache liveMosaicIds;
-	private final Supplier<DefaultNisCache> newCache;
-	private final NisConfiguration configuration;
+	private final BlockDao blockDao;
+	private final BlockAnalyzer blockAnalyzer;
+	private final BlockChainUpdater blockChainUpdater;
+	private final BlockChainLastBlockLayer blockChainLastBlockLayer;
+	private final DefaultNisCache nisCache;
+	private final SynchronizedMosaicIdCache mosaicIdCache;
+	private final Supplier<DefaultNisCache> nisCacheSupplier;
+	private final NisConfiguration nisConfiguration;
 
 	private volatile boolean stopping;
 	private volatile boolean started;
 	private CheckpointStore store;
 	private EnumSet<ObserverOption> options;
 	private Path priorGeneration;
-	private Path startupSeed;
-	private CheckpointHeader seedHeader;
-	private CheckpointHeader publishedTip;
-	private Path pending;
+	private Path stagedFile;
+	private CheckpointHeader stagedHeader;
+	private CheckpointHeader restoredHeader;
+	private Path pendingFile;
 	private long pendingHeight;
 
-	public CheckpointManager(final BlockDao dao, final BlockAnalyzer analyzer, final BlockChainUpdater updater,
-			final BlockChainLastBlockLayer lastBlock, final DefaultNisCache liveCache, final SynchronizedMosaicIdCache liveMosaicIds,
-			final Supplier<DefaultNisCache> newCache, final NisConfiguration configuration) {
-		this.dao = dao;
-		this.analyzer = analyzer;
-		this.updater = updater;
-		this.lastBlock = lastBlock;
-		this.liveCache = liveCache;
-		this.liveMosaicIds = liveMosaicIds;
-		this.newCache = newCache;
-		this.configuration = configuration;
+	/**
+	 * Creates a new checkpoint manager.
+	 *
+	 * @param blockDao The block dao.
+	 * @param blockAnalyzer The block analyzer.
+	 * @param blockChainUpdater The blockchain updater.
+	 * @param blockChainLastBlockLayer The blockchain last block layer.
+	 * @param nisCache The nis cache.
+	 * @param mosaicIdCache The mosaic id cache.
+	 * @param nisCacheSupplier The supplier of empty nis caches used for replays at shutdown.
+	 * @param nisConfiguration The nis configuration.
+	 */
+	public CheckpointManager(final BlockDao blockDao, final BlockAnalyzer blockAnalyzer, final BlockChainUpdater blockChainUpdater,
+			final BlockChainLastBlockLayer blockChainLastBlockLayer, final DefaultNisCache nisCache,
+			final SynchronizedMosaicIdCache mosaicIdCache, final Supplier<DefaultNisCache> nisCacheSupplier,
+			final NisConfiguration nisConfiguration) {
+		this.blockDao = blockDao;
+		this.blockAnalyzer = blockAnalyzer;
+		this.blockChainUpdater = blockChainUpdater;
+		this.blockChainLastBlockLayer = blockChainLastBlockLayer;
+		this.nisCache = nisCache;
+		this.mosaicIdCache = mosaicIdCache;
+		this.nisCacheSupplier = nisCacheSupplier;
+		this.nisConfiguration = nisConfiguration;
 	}
 
-	public boolean load(final EnumSet<ObserverOption> observerOptions, final Hash nemesisHash) {
-		this.options = observerOptions.clone();
-		final DbBlock tip;
+	/**
+	 * Analyzes all blocks in the database starting from the newest usable checkpoint, or from the nemesis block when no checkpoint is
+	 * usable, and publishes the resulting state.
+	 *
+	 * @param options The observer options.
+	 * @param nemesisBlockHash The nemesis block hash.
+	 * @return true if the analysis succeeded.
+	 */
+	public boolean analyze(final EnumSet<ObserverOption> options, final Hash nemesisBlockHash) {
+		this.options = options.clone();
+		final DbBlock lastBlock;
 		try {
-			this.store = new CheckpointStore(this.configuration.getCheckpointDirectory(), this.configuration.getCheckpointKeepCount(),
-					CheckpointFingerprint.calculate(this.configuration, this.options), CommonStarter.META_DATA.getVersion(),
-					this.configuration.getNetworkName(), nemesisHash.getRaw());
-			tip = Objects.requireNonNull(this.dao.findTip());
+			this.store = new CheckpointStore(this.nisConfiguration.getCheckpointDirectory(), this.nisConfiguration.getCheckpointKeepCount(),
+					CheckpointFingerprint.calculate(this.nisConfiguration, this.options), CommonStarter.META_DATA.getVersion(),
+					this.nisConfiguration.getNetworkName(), nemesisBlockHash.getRaw());
+			lastBlock = Objects.requireNonNull(this.blockDao.findLastBlock());
 		} catch (final IOException | RuntimeException e) {
 			LOGGER.warning("checkpoint initialization failed: " + e);
 			return false;
@@ -76,47 +99,51 @@ public final class CheckpointManager {
 			if (this.stopping) {
 				return false;
 			}
+
 			try {
-				final Attempt restored = this.replay(this.liveCache, candidate, tip, this::isStopping);
-				this.analyzer.recalculateImportancesAtHeight(restored.cache, new BlockHeight(tip.getHeight()));
+				final Attempt restored = this.replay(this.nisCache, candidate, lastBlock, this::isStopping);
+				this.blockAnalyzer.recalculateImportancesAtHeight(restored.cache, new BlockHeight(lastBlock.getHeight()));
 				attempt = restored;
-				restoredHeight = restored.anchorHeight;
+				restoredHeight = restored.checkpointHeight;
 				this.priorGeneration = candidate;
 				break;
 			} catch (final IOException | RuntimeException e) {
-				this.deleteSeed();
+				this.deleteStagedFile();
 				this.logRejected(candidate, e);
 			}
 		}
+
 		if (null == attempt) {
 			try {
-				final Attempt full = this.replay(this.liveCache, null, tip, this::isStopping);
-				this.analyzer.recalculateImportancesAtHeight(full.cache, new BlockHeight(tip.getHeight()));
+				final Attempt full = this.replay(this.nisCache, null, lastBlock, this::isStopping);
+				this.blockAnalyzer.recalculateImportancesAtHeight(full.cache, new BlockHeight(lastBlock.getHeight()));
 				attempt = full;
 			} catch (final IOException | RuntimeException e) {
-				this.deleteSeed();
+				this.deleteStagedFile();
 				LOGGER.warning("checkpoint startup replay failed: " + e);
 				return false;
 			}
 		}
 
-		synchronized (this.updater) {
+		synchronized (this.blockChainUpdater) {
 			if (this.stopping) {
-				this.deleteSeed();
+				this.deleteStagedFile();
 				return false;
 			}
+
 			attempt.cache.commit();
-			this.liveMosaicIds.replaceWith(attempt.mosaicIds);
-			this.updater.restoreScore(attempt.result.score);
-			this.lastBlock.analyzeLastBlock(attempt.result.tip);
-			this.lastBlock.setLoaded();
+			this.mosaicIdCache.replaceWith(attempt.mosaicIdCache);
+			this.blockChainUpdater.restoreScore(attempt.result.score);
+			this.blockChainLastBlockLayer.analyzeLastBlock(attempt.result.lastBlock);
+			this.blockChainLastBlockLayer.setLoaded();
 			this.started = true;
-			if (restoredHeight == tip.getHeight()) {
-				this.publishedTip = new CheckpointHeader(attempt.result.tip, attempt.result.score);
+			if (restoredHeight == lastBlock.getHeight()) {
+				this.restoredHeader = new CheckpointHeader(attempt.result.lastBlock, attempt.result.score);
 			}
 		}
+
 		LOGGER.info(String.format("checkpoint startup: restored height %d, executed %d blocks, chain height %d", restoredHeight,
-				tip.getHeight() - restoredHeight, tip.getHeight()));
+				lastBlock.getHeight() - restoredHeight, lastBlock.getHeight()));
 		return true;
 	}
 
@@ -129,143 +156,172 @@ public final class CheckpointManager {
 		}
 	}
 
-	private Attempt replay(final DefaultNisCache base, final Path candidate, final DbBlock tip, final BooleanSupplier cancelled)
-			throws IOException {
+	private Attempt replay(final DefaultNisCache baseCache, final Path candidate, final DbBlock lastBlock,
+			final BooleanSupplier isCancelled) throws IOException {
 		final long start = System.nanoTime();
-		final DefaultNisCacheCopy cache = base.copyForCheckpoint();
-		final DefaultMosaicIdCache mosaicIds = new DefaultMosaicIdCache();
-		DbBlock anchor = null;
+		final DefaultNisCacheCopy cache = baseCache.copyForCheckpoint();
+		final DefaultMosaicIdCache mosaicIdCache = new DefaultMosaicIdCache();
+		DbBlock checkpointBlock = null;
 		BlockChainScore score = BlockChainScore.ZERO;
 		if (null != candidate) {
 			final CheckpointHeader header = this.store.read(candidate, (saved, in) -> {
-				this.checkAnchor(saved, tip);
+				this.checkCheckpointBlock(saved, lastBlock);
 				// A later block can fill in the public key on an older account row. Full replay reads
 				// the updated account rows even for occurrences before the checkpoint.
-				if (saved.height < tip.getHeight()) {
-					in.setPublicKeys(this.dao.loadCheckpointPublicKeys());
+				if (saved.height < lastBlock.getHeight()) {
+					in.setPublicKeys(this.blockDao.getKnownPublicKeys());
 				}
+
 				cache.readCheckpoint(in);
 				return saved;
 			});
 			final BlockHeight height = new BlockHeight(header.height);
-			anchor = this.dao.findByHeight(height);
-			CheckpointData.require(header.matches(anchor), "checkpoint anchor changed during load");
-			this.dao.loadMosaicIdsThrough(height, mosaicIds);
+			checkpointBlock = this.blockDao.findByHeight(height);
+			CheckpointData.require(header.matches(checkpointBlock), "checkpoint block changed during load");
+			this.blockDao.loadMosaicIdsThrough(height, mosaicIdCache);
 			score = header.score;
 		}
 
 		final long restored = System.nanoTime();
-		final ReplayResult result = this.analyzer.replay(cache, this.options, anchor, score, tip, mosaicIds, cancelled);
-		final long anchorHeight = null == anchor ? 0 : anchor.getHeight();
-		if (base == this.liveCache) {
+		final ReplayResult result = this.blockAnalyzer.replay(cache, this.options, checkpointBlock, score, lastBlock, mosaicIdCache,
+				isCancelled);
+		final long checkpointHeight = null == checkpointBlock ? 0 : checkpointBlock.getHeight();
+		if (baseCache == this.nisCache) {
 			LOGGER.info(String.format("checkpoint startup timings: restore %d ms, replay %d ms",
 					TimeUnit.NANOSECONDS.toMillis(restored - start), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - restored)));
-			if (anchorHeight != tip.getHeight() && !this.stopping) {
-				this.stageSeed(cache, result);
+			if (checkpointHeight != lastBlock.getHeight() && !this.stopping) {
+				this.stage(cache, result);
 			}
 		}
-		return new Attempt(cache, mosaicIds, result, anchorHeight);
+
+		return new Attempt(cache, mosaicIdCache, result, checkpointHeight);
 	}
 
-	private void checkAnchor(final CheckpointHeader header, final DbBlock tip) throws IOException {
-		CheckpointData.require(header.height <= tip.getHeight() && header.matches(this.dao.findByHeight(new BlockHeight(header.height))),
-				"checkpoint anchor is outside the current chain");
+	private void checkCheckpointBlock(final CheckpointHeader header, final DbBlock lastBlock) throws IOException {
+		CheckpointData.require(
+				header.height <= lastBlock.getHeight() && header.matches(this.blockDao.findByHeight(new BlockHeight(header.height))),
+				"checkpoint block is outside the current chain");
 		if (1 < header.height) {
-			final DbBlock parent = this.dao.findByHeight(new BlockHeight(header.height - 1));
+			final DbBlock parent = this.blockDao.findByHeight(new BlockHeight(header.height - 1));
 			CheckpointData.require(null != parent && header.parentHash.equals(parent.getBlockHash()), "checkpoint parent is missing");
 		}
 	}
 
-	private void stageSeed(final DefaultNisCacheCopy cache, final ReplayResult result) {
+	private void stage(final DefaultNisCacheCopy cache, final ReplayResult result) {
 		final long start = System.nanoTime();
 		try {
-			final CheckpointHeader header = new CheckpointHeader(result.tip, result.score);
-			this.startupSeed = this.store.prepare(header, cache);
-			this.seedHeader = header;
-			LOGGER.info(String.format("checkpoint staged: %d bytes in %d ms", Files.size(this.startupSeed),
+			final CheckpointHeader header = new CheckpointHeader(result.lastBlock, result.score);
+			this.stagedFile = this.store.prepare(header, cache);
+			this.stagedHeader = header;
+			LOGGER.info(String.format("checkpoint staged: %d bytes in %d ms", Files.size(this.stagedFile),
 					TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)));
 		} catch (final IOException | RuntimeException e) {
 			LOGGER.warning("could not stage startup state for checkpoint: " + e);
 		}
 	}
 
+	/**
+	 * Gets a value indicating whether or not shutdown has started.
+	 *
+	 * @return true if shutdown has started.
+	 */
 	public boolean isStopping() {
 		return this.stopping;
 	}
 
+	/**
+	 * Stops accepting blockchain updates so that the last block does not change during shutdown.
+	 */
 	public void stopAcceptingUpdates() {
 		this.stopping = true;
-		this.updater.stopAcceptingUpdates();
+		this.blockChainUpdater.stopAcceptingUpdates();
 	}
 
+	/**
+	 * Prepares a temporary checkpoint at the last block. The checkpoint is published by finishShutdown after the database is closed.
+	 */
 	public void prepareShutdown() {
-		if (!this.started || !this.updater.canSaveCheckpoint()) {
+		if (!this.started || !this.blockChainUpdater.canSaveCheckpoint()) {
 			return;
 		}
+
 		try {
-			final DbBlock tip = Objects.requireNonNull(this.dao.findTip());
-			final DbBlock live = this.lastBlock.getLastDbBlock();
-			final BlockChainScore score = this.updater.getScore();
-			CheckpointData.require(null != live && new CheckpointHeader(live, score).matches(tip), "DB and memory tips differ");
-			if (null != this.publishedTip && this.publishedTip.matches(tip) && this.publishedTip.score.equals(score)
+			final DbBlock lastBlock = Objects.requireNonNull(this.blockDao.findLastBlock());
+			final DbBlock lastDbBlock = this.blockChainLastBlockLayer.getLastDbBlock();
+			final BlockChainScore score = this.blockChainUpdater.getScore();
+			CheckpointData.require(null != lastDbBlock && new CheckpointHeader(lastDbBlock, score).matches(lastBlock),
+					"DB and memory last blocks differ");
+			if (null != this.restoredHeader && this.restoredHeader.matches(lastBlock) && this.restoredHeader.score.equals(score)
 					&& Files.isRegularFile(this.priorGeneration, LinkOption.NOFOLLOW_LINKS)) {
 				return;
 			}
-			if (null != this.seedHeader && this.seedHeader.matches(tip) && this.seedHeader.score.equals(score)) {
-				this.pending = this.startupSeed;
-				this.startupSeed = null;
+
+			if (null != this.stagedHeader && this.stagedHeader.matches(lastBlock) && this.stagedHeader.score.equals(score)) {
+				this.pendingFile = this.stagedFile;
+				this.stagedFile = null;
 			} else {
-				this.pending = this.prepareAtTip(tip, score);
+				this.pendingFile = this.prepareAtLastBlock(lastBlock, score);
 			}
-			this.pendingHeight = tip.getHeight();
+
+			this.pendingHeight = lastBlock.getHeight();
 		} catch (final IOException | RuntimeException e) {
 			logShutdown("checkpoint save skipped: " + e);
 		}
 	}
 
-	private Path prepareAtTip(final DbBlock tip, final BlockChainScore score) throws IOException {
+	private Path prepareAtLastBlock(final DbBlock lastBlock, final BlockChainScore score) throws IOException {
 		final List<Path> candidates = new ArrayList<>(this.candidates());
-		if (null != this.startupSeed) {
-			candidates.add(0, this.startupSeed);
+		if (null != this.stagedFile) {
+			candidates.add(0, this.stagedFile);
 		}
+
 		candidates.add(null);
 		final long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
 		for (final Path candidate : candidates) {
 			try {
-				final Attempt attempt = this.replay(this.newCache.get(), candidate, tip, () -> 0 <= System.nanoTime() - deadline);
+				final Attempt attempt = this.replay(this.nisCacheSupplier.get(), candidate, lastBlock,
+						() -> 0 <= System.nanoTime() - deadline);
 				CheckpointData.require(score.equals(attempt.result.score), "DB and memory scores differ");
-				if (null != candidate && !candidate.equals(this.startupSeed)) {
+				if (null != candidate && !candidate.equals(this.stagedFile)) {
 					this.priorGeneration = candidate;
-					if (attempt.anchorHeight == tip.getHeight()) {
+					if (attempt.checkpointHeight == lastBlock.getHeight()) {
 						return null;
 					}
 				}
-				return this.store.prepare(new CheckpointHeader(tip, score), attempt.cache);
+
+				return this.store.prepare(new CheckpointHeader(lastBlock, score), attempt.cache);
 			} catch (final CancellationException e) {
 				throw e;
 			} catch (final IOException | RuntimeException e) {
 				if (null == candidate) {
 					throw e;
 				}
+
 				this.logRejected(candidate, e);
 			}
 		}
+
 		throw new IllegalStateException("checkpoint replay did not run");
 	}
 
+	/**
+	 * Publishes the checkpoint prepared by prepareShutdown when the database closed cleanly and removes temporary files.
+	 *
+	 * @param databaseClosed true if the database closed cleanly.
+	 */
 	public void finishShutdown(final boolean databaseClosed) {
 		try {
-			if (databaseClosed && null != this.pending) {
-				this.store.publish(this.pending, this.pendingHeight, this.priorGeneration);
+			if (databaseClosed && null != this.pendingFile) {
+				this.store.publish(this.pendingFile, this.pendingHeight, this.priorGeneration);
 				logShutdown("checkpoint saved at height " + this.pendingHeight);
-			} else if (!databaseClosed && null != this.pending) {
+			} else if (!databaseClosed && null != this.pendingFile) {
 				logShutdown("checkpoint save skipped because H2 did not close cleanly");
 			}
 		} catch (final IOException | RuntimeException e) {
 			logShutdown("checkpoint publication failed: " + e);
 		} finally {
-			this.deleteSeed();
-			deleteTemporary(this.pending);
+			this.deleteStagedFile();
+			deleteTemporary(this.pendingFile);
 		}
 	}
 
@@ -274,10 +330,10 @@ public final class CheckpointManager {
 		System.err.println("NIS " + message);
 	}
 
-	private void deleteSeed() {
-		deleteTemporary(this.startupSeed);
-		this.startupSeed = null;
-		this.seedHeader = null;
+	private void deleteStagedFile() {
+		deleteTemporary(this.stagedFile);
+		this.stagedFile = null;
+		this.stagedHeader = null;
 	}
 
 	private static void deleteTemporary(final Path path) {
@@ -296,16 +352,16 @@ public final class CheckpointManager {
 
 	private static final class Attempt {
 		private final DefaultNisCacheCopy cache;
-		private final DefaultMosaicIdCache mosaicIds;
+		private final DefaultMosaicIdCache mosaicIdCache;
 		private final ReplayResult result;
-		private final long anchorHeight;
+		private final long checkpointHeight;
 
-		private Attempt(final DefaultNisCacheCopy cache, final DefaultMosaicIdCache mosaicIds, final ReplayResult result,
-				final long anchorHeight) {
+		private Attempt(final DefaultNisCacheCopy cache, final DefaultMosaicIdCache mosaicIdCache, final ReplayResult result,
+				final long checkpointHeight) {
 			this.cache = cache;
-			this.mosaicIds = mosaicIds;
+			this.mosaicIdCache = mosaicIdCache;
 			this.result = result;
-			this.anchorHeight = anchorHeight;
+			this.checkpointHeight = checkpointHeight;
 		}
 	}
 }

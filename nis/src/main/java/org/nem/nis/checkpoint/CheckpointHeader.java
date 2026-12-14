@@ -7,6 +7,9 @@ import org.nem.core.crypto.Hash;
 import org.nem.core.model.primitive.BlockChainScore;
 import org.nem.nis.dbmodel.*;
 
+/**
+ * The block and score at which a checkpoint was saved.
+ */
 final class CheckpointHeader {
 	final long height;
 	final BlockChainScore score;

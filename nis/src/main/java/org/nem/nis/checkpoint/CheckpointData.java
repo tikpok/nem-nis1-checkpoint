@@ -10,7 +10,9 @@ import org.nem.core.model.mosaic.*;
 import org.nem.core.model.namespace.NamespaceId;
 import org.nem.core.model.primitive.*;
 
-/** Value encodings shared by the checkpoint sections. */
+/**
+ * Value encodings shared by the checkpoint sections.
+ */
 public final class CheckpointData {
 	private static final int HASH_SIZE = 32;
 	private static final int MAX_ENTRIES = 20_000_000;
@@ -101,7 +103,7 @@ public final class CheckpointData {
 		writeAddress(out, definition.getCreator().getAddress());
 		writeMosaicId(out, definition.getId());
 		out.writeUTF(definition.getDescriptor().toString());
-		final var properties = definition.getProperties().asCollection();
+		final Collection<NemProperty> properties = definition.getProperties().asCollection();
 		out.writeInt(properties.size());
 		for (final NemProperty property : properties) {
 			out.writeUTF(property.getName());
@@ -124,7 +126,7 @@ public final class CheckpointData {
 		final MosaicDescriptor descriptor = new MosaicDescriptor(in.readUTF());
 		final int count = readCount(in);
 		require(count <= 4, "invalid number of mosaic properties");
-		final var properties = new ArrayList<NemProperty>(count);
+		final List<NemProperty> properties = new ArrayList<>(count);
 		for (int i = 0; i < count; ++i) {
 			properties.add(new NemProperty(in.readUTF(), in.readUTF()));
 		}

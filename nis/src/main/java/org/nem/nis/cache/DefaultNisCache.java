@@ -79,7 +79,11 @@ public class DefaultNisCache implements ReadOnlyNisCache {
 				this.transactionHashCache.deepCopy(), this.namespaceCache.deepCopy(), this.expiredMosaicCache.deepCopy());
 	}
 
-
+	/**
+	 * Creates a copy of this cache that records the insertion order of account states so that it can be written to a checkpoint.
+	 *
+	 * @return The copy.
+	 */
 	public DefaultNisCacheCopy copyForCheckpoint() {
 		final DefaultNisCacheCopy copy = new DefaultNisCacheCopy(this);
 		copy.accountStateCache.trackCheckpointOrder();
@@ -105,6 +109,12 @@ public class DefaultNisCache implements ReadOnlyNisCache {
 			this.expiredMosaicCache = cache.expiredMosaicCache.copy();
 		}
 
+		/**
+		 * Writes the state of all caches to a checkpoint.
+		 *
+		 * @param data The checkpoint output.
+		 * @throws IOException The state could not be written.
+		 */
 		public void writeCheckpoint(final DataOutput data) throws IOException {
 			this.accountCache.writeCheckpoint(data);
 			this.accountStateCache.writeCheckpoint(data);
@@ -114,6 +124,12 @@ public class DefaultNisCache implements ReadOnlyNisCache {
 			this.expiredMosaicCache.writeCheckpoint(data);
 		}
 
+		/**
+		 * Reads the state of all caches from a checkpoint.
+		 *
+		 * @param data The checkpoint input.
+		 * @throws IOException The checkpoint is invalid.
+		 */
 		public void readCheckpoint(final DataInput data) throws IOException {
 			this.accountCache.readCheckpoint(data);
 			this.accountStateCache.readCheckpoint(data);

@@ -81,7 +81,7 @@ nis.checkpoint.keepCount = 2
 # nis.checkpoint.directory = /path/to/private/checkpoints
 ```
 
-保存先の既定は `nem.folder` 配下の `nis/data/checkpoint/<network>`。上書きする場合は、NIS を実行するユーザーが所有するネットワーク別のディレクトリを用意する。保存先に必要な条件は、`0700` のディレクトリ、`0600` のファイル、および同じファイルシステム内での原子的リネーム。相対パスは `nem.folder` を基準に解決する。正式ファイルは `checkpoint-<height>-<generation>.dat` で、既定で2世代を保持する。
+保存先の既定は `nem.folder` 配下の `nis/data/checkpoint/<network>`。上書きする場合は、NIS を実行するユーザーが所有するネットワーク別のディレクトリを用意する。保存先に必要な条件は、`0700` のディレクトリ、`0600` のファイル、および同じファイルシステム内での原子的リネーム。相対パスは `nem.folder` を基準に解決する。正式ファイルは `checkpoint-<height>-<generation>.dat` で、既定で2世代を保持する。新しい世代が使えない場合に起動時の世代へ戻れるよう、`nis.checkpoint.keepCount` は2以上とし、2未満を指定すると NIS は起動時にエラーで停止する。
 
 ## 停止と再起動の確認
 
@@ -108,7 +108,7 @@ nis.shouldAutoHarvestOnBoot = true
 
 ### ウォレットから開始した委任の暗号化保持
 
-`nis.harvesterStore.keyFile` を指定すると、ウォレットの **Start Delegated Harvesting** で受け取った委任用リモート鍵を、NIS が暗号化して保存する。既存の委任リンクが有効な場合、移行後に各所有者が一度 Start する。以後は再起動時に、委任が有効で登録上限とハーベスト資格を満たすアカウントが自動復帰する。保存対象の委任を Stop すると、暗号化ファイルからもその登録が消える。
+`nis.harvesterStore.keyFile` を指定すると、ウォレットの **Start Delegated Harvesting** で受け取った委任用リモート鍵を、NIS が暗号化して保存する。既存の委任リンクが有効な場合、移行後に各所有者が一度 Start する。以後は再起動時に、委任が有効で登録上限とハーベスト資格を満たすアカウントが自動復帰する。Stop するとハーベストが止まり、保存一覧からも登録が消える。削除できない場合は `stopped/` に停止を記録し、再起動後も次の Start までその登録を自動復帰から除外する。起動設定にも同じ鍵を指定している場合は、起動設定からも外す。
 
 32バイトのAES鍵ファイルをモード `0600` で作成し、NISの実行ユーザーが読める場所へ置く。Dockerでは、暗号化した登録ファイルと別のホストパスから鍵ファイルを読み取り専用でマウントできる。
 
@@ -118,7 +118,7 @@ nis.shouldAutoHarvestOnBoot = true
 nis.harvesterStore.keyFile = /run/nis-secrets/harvester-store.key
 ```
 
-暗号化した登録は `${nem.folder}/nis/data/harvester-keys/<network>/delegates.dat` に保存される。PC再起動やコンテナ再作成をまたいで、暗号化ファイルと元のAES鍵の両方を使う。キーの紛失やファイル破損はログの `delegated harvester store is unavailable` で確認できる。暗号化ファイルが利用できない起動でも、起動設定に入っている鍵の自動登録とチェーン同期は動作する。
+暗号化した登録の保存先は `${nem.folder}/nis/data/harvester-keys/<network>/`。PC再起動やコンテナ再作成をまたいで、`delegates.dat` と `stopped/` を含むディレクトリ全体を保持し、元のAES鍵を使う。キーの紛失やファイル破損はログの `delegated harvester store is unavailable` で確認できる。暗号化ファイルが利用できない起動でも、起動設定に入っている鍵の自動登録とチェーン同期は動作する。
 
 ## 障害時の復旧
 
@@ -127,6 +127,7 @@ nis.harvesterStore.keyFile = /run/nis-secrets/harvester-store.key
 | `checkpoint ... rejected` | ハッシュ、チェックサム、フォーク設定、バージョンなどの照合に失敗した候補を示す。NIS は前の世代を試し、有効な世代が揃わなければ Nemesis から起動する。 |
 | 突然の電源断や強制終了 | `.tmp` は起動候補に含まれない。残っている正式世代から再開する。起動状態を確認した後、すべての NIS が停止している状態で、専用ディレクトリに残った `.checkpoint-*.tmp` を整理できる。 |
 | 保存先で権限・空き容量不足 | 保護された書き込み可能なローカル領域に保存先を設定する。次回の正常停止で再生成できる。 |
+| `could not persist delegated harvester stop` | 保存一覧の更新と停止記録の保存が両方失敗し、Stop はエラーを返す。稼働中の NIS では停止を維持するが、再起動すると登録が復帰し得る。再起動前に保存先の空き容量、権限、マウントを確認し、再度 Stop を実行して成功を確認する。 |
 | 改修前の NIS に戻す | `nis.checkpoint.enabled=false` を設定して従来起動を確認したうえで、旧ビルドに戻す。H2 DB は通常どおり利用できる。チェックポイントを破棄する場合は NIS 停止後に専用ディレクトリ内の `.dat` を整理する。 |
 
 Dockerで適用する場合は、チェックポイントと暗号化した登録の保存先を永続マウントに置く。停止シグナルがJavaプロセスへ届き、保存完了までの猶予が十分あることを、テスト用DBで確認する。

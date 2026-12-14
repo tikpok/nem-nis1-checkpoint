@@ -19,6 +19,11 @@ public class SynchronizedMosaicIdCache implements MosaicIdCache {
 		this.cache = cache;
 	}
 
+	/**
+	 * Replaces the wrapped cache with the specified cache.
+	 *
+	 * @param cache The new cache.
+	 */
 	public void replaceWith(final DefaultMosaicIdCache cache) {
 		synchronized (this.lock) {
 			this.cache = cache;
