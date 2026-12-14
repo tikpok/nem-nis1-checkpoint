@@ -176,27 +176,14 @@ public class UnlockedAccounts implements Iterable<Account>, AutoCloseable {
 	 * @param account The account.
 	 */
 	public synchronized void removeUnlockedAccount(final Account account) {
-		if (this.accountLookup.isKnownAddress(account.getAddress())) {
-			this.unlocked.remove(account);
-		}
-
-		if (null != this.store) {
-			this.removeStoredAccount(account);
-		}
-	}
-
-	private void removeStoredAccount(final Account account) {
-		// harvesting is already stopped, so a failure here only affects the restore after a restart
-		try {
-			if (this.store.isAvailable()) {
-				this.store.remove(account);
-			} else if (this.hasRemoteActivation(account)) {
-				throw new IOException("harvester store is unavailable");
+		this.unlocked.remove(account);
+		if (null != this.store && (this.store.isAvailable() || this.hasRemoteActivation(account))) {
+			try {
+				this.store.stop(account);
+			} catch (final IOException e) {
+				LOGGER.warning("could not persist delegated harvester stop for " + account.getAddress());
+				throw new IllegalStateException("harvesting stopped locally but the stop could not be saved", e);
 			}
-		} catch (final IOException e) {
-			LOGGER.warning(String.format(
-					"could not remove delegated harvester registration for %s: %s; it can be restored after a restart until delegates.dat is removed",
-					account.getAddress(), e.getMessage()));
 		}
 	}
 

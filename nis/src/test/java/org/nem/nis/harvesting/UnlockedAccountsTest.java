@@ -143,12 +143,17 @@ public class UnlockedAccountsTest {
 
 	@Test
 	public void canLockDelegatedAccountWhenStoreIsUnavailable() throws IOException {
-		// Arrange:
 		final Path root = this.temporary.getRoot().toPath();
-		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(root.resolve("registrations"), root.resolve("missing-key"),
-				"testnet")) {
+		final Path directory = root.resolve("registrations");
+		final Path key = createKey(root.resolve("key"));
+		final KeyPair pair = new KeyPair();
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			store.put(new Account(pair), pair.getPrivateKey());
+		}
+
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, root.resolve("missing-key"), "testnet")) {
 			final TestContext context = new TestContext(store);
-			final Account account = context.createDelegatedAccount(new KeyPair());
+			final Account account = context.createDelegatedAccount(pair);
 			context.unlockedAccounts.addUnlockedAccount(account);
 
 			// Act:
@@ -158,31 +163,102 @@ public class UnlockedAccountsTest {
 			MatcherAssert.assertThat(store.isAvailable(), IsEqual.equalTo(false));
 			context.assertAccountIsLocked(account);
 		}
+
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			Assert.assertTrue(store.isAvailable());
+			Assert.assertTrue(store.accounts().isEmpty());
+		}
 	}
 
 	@Test
-	public void canLockDelegatedAccountWhenStoredRegistrationCannotBeRemoved() throws IOException {
-		// Arrange:
+	public void failedRemovalKeepsDelegateLockedAcrossBlocksAndRestartUntilExplicitUnlock() throws IOException {
 		final Path root = this.temporary.getRoot().toPath();
 		final Path directory = root.resolve("registrations");
-		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, createKey(root.resolve("key")), "testnet")) {
+		final Path key = createKey(root.resolve("key"));
+		final KeyPair keyPair = new KeyPair();
+		final KeyPair other = new KeyPair();
+		final BlockHeight height = new BlockHeight(10000);
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
 			final TestContext context = new TestContext(store);
-			final KeyPair keyPair = new KeyPair();
 			final Account account = context.createDelegatedAccount(keyPair);
-			context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, keyPair.getPrivateKey());
-			MatcherAssert.assertThat(store.accounts(), IsEqual.equalTo(Collections.singletonList(account)));
-			Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("r-x------"));
+			context.setCanHarvestAtHeight(account, height, true);
+			context.unlockedAccounts.restoreDelegatedAccounts(new Address[0]);
+			Assert.assertEquals(UnlockResult.SUCCESS,
+					context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, keyPair.getPrivateKey()));
+			store.put(new Account(other), other.getPrivateKey());
 
-			// Act:
+			// A directory at the replacement target forces an atomic move failure even when running as root.
+			final Path file = directory.resolve("delegates.dat");
+			final Path saved = Files.move(file, directory.resolve("saved"));
+			Files.createDirectory(file);
 			try {
 				context.unlockedAccounts.removeUnlockedAccount(account);
 			} finally {
-				Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx------"));
+				Files.delete(file);
+				Files.move(saved, file);
 			}
-
-			// Assert:
 			context.assertAccountIsLocked(account);
-			MatcherAssert.assertThat(store.accounts(), IsEqual.equalTo(Collections.singletonList(account)));
+			context.setCanHarvestAtHeight(account, height.next(), true);
+			context.unlockedAccounts.prune(height.next().next());
+			context.unlockedAccounts.restoreDelegatedAccounts();
+			context.assertAccountIsLocked(account);
+		}
+
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			final TestContext context = new TestContext(store);
+			final Account account = context.createDelegatedAccount(keyPair);
+			final Account otherAccount = context.createDelegatedAccount(other);
+			context.setCanHarvestAtHeight(account, height, true);
+			context.setCanHarvestAtHeight(otherAccount, height, true);
+			context.unlockedAccounts.restoreDelegatedAccounts(new Address[0]);
+			context.assertAccountIsLocked(account);
+			context.assertAccountIsUnlocked(otherAccount);
+			context.setCanHarvestAtHeight(account, height, false);
+			Assert.assertEquals(UnlockResult.FAILURE_HARVESTING_INELIGIBLE,
+					context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, keyPair.getPrivateKey()));
+			context.setCanHarvestAtHeight(account, height.next(), true);
+			context.unlockedAccounts.restoreDelegatedAccounts();
+			context.assertAccountIsLocked(account);
+			Assert.assertEquals(UnlockResult.SUCCESS,
+					context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, keyPair.getPrivateKey()));
+			context.assertAccountIsUnlocked(account);
+		}
+
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			Assert.assertTrue(store.accounts().contains(new Account(keyPair)));
+		}
+	}
+
+	@Test
+	public void failureToPersistStopIsReportedAndCanBeRetriedWithoutRestoringTheDelegate() throws IOException {
+		final Path root = this.temporary.getRoot().toPath();
+		final Path directory = root.resolve("registrations");
+		final Path key = createKey(root.resolve("key"));
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			final TestContext context = new TestContext(store);
+			final KeyPair pair = new KeyPair();
+			final Account account = context.createDelegatedAccount(pair);
+			final BlockHeight height = new BlockHeight(10000);
+			context.setCanHarvestAtHeight(account, height, true);
+			context.unlockedAccounts.restoreDelegatedAccounts(new Address[0]);
+			Assert.assertEquals(UnlockResult.SUCCESS, context.unlockedAccounts.addUnlockedAccountAndStoreKey(account, pair.getPrivateKey()));
+
+			final Path offline = Files.move(directory, root.resolve("offline"));
+			try {
+				Assert.assertThrows(IllegalStateException.class, () -> context.unlockedAccounts.removeUnlockedAccount(account));
+				context.assertAccountIsLocked(account);
+				context.setCanHarvestAtHeight(account, height.next(), true);
+				context.unlockedAccounts.restoreDelegatedAccounts();
+				context.assertAccountIsLocked(account);
+			} finally {
+				Files.move(offline, directory);
+			}
+			context.unlockedAccounts.removeUnlockedAccount(account);
+		}
+
+		try (final DelegatedHarvesterStore store = new DelegatedHarvesterStore(directory, key, "testnet")) {
+			Assert.assertTrue(store.isAvailable());
+			Assert.assertTrue(store.accounts().isEmpty());
 		}
 	}
 
